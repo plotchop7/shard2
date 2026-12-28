@@ -1,0 +1,49 @@
+plugins {
+    id 'com.android.application'
+}
+
+def ciBuildNum = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+
+android {
+    namespace 'com.shard.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.shard.app"
+        minSdk 26
+        targetSdk 34
+        versionCode 100 + ciBuildNum
+        versionName "1.2.${ciBuildNum}"
+    }
+
+    signingConfigs {
+        shardFixed {
+            storeFile file('shard.keystore')
+            storePassword 'shardkey'
+            keyAlias 'shard'
+            keyPassword 'shardkey'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.shardFixed
+        }
+        release {
+            signingConfig signingConfigs.shardFixed
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.0.4'
+    implementation 'com.github.teamnewpipe:NewPipeExtractor:v0.27.2'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}
