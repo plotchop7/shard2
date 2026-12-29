@@ -838,9 +838,10 @@ public class ShardPlaybackService extends Service {
             final Bitmap finalArt = (bmp != null)
                     ? bmp
                     : CoverArtManager.getInstance().getPlaceholderNotificationBitmap();
+            final Bitmap loadedBmp = bmp;
             handler.post(() -> {
                 if (token != loadToken) {
-                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                    if (loadedBmp != null && !loadedBmp.isRecycled()) loadedBmp.recycle();
                     return;
                 }
                 Bitmap prev = currentArtwork;
