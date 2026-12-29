@@ -120,7 +120,6 @@ public class MainActivity extends Activity {
             lastSeenDownloadSeq = ShardDownloadService.getCompletedSeq();
             ShardYtEngine.getInstance().ensureShardFolder();
 
-            // Мягко поднимаем сервис для восстановления очереди с диска (без foreground)
             try {
                 startService(new Intent(this, ShardPlaybackService.class)
                         .setAction(ShardPlaybackService.ACTION_RESTORE));
@@ -441,6 +440,11 @@ public class MainActivity extends Activity {
         try { return Long.parseLong(s); } catch (Exception e) { return fallback; }
     }
 
+    private int parseIntSafe(String s, int fallback) {
+        if (s == null || s.isEmpty()) return fallback;
+        try { return Integer.parseInt(s); } catch (Exception e) { return fallback; }
+    }
+
     @Override
     public void onBackPressed() {
         if (webView == null) {
@@ -481,15 +485,31 @@ public class MainActivity extends Activity {
                     long mediaId = parseLongSafe(uri.getQueryParameter("mid"), -1L);
                     long albumId = parseLongSafe(uri.getQueryParameter("aid"), -1L);
                     String rid = uri.getQueryParameter("rid");
+                    int sz = parseIntSafe(uri.getQueryParameter("sz"), 220);
                     byte[] img = CoverArtManager.getInstance().getLocalCoverBytes(
-                            getApplicationContext(), mediaId, albumId, rid, 220);
+                            getApplicationContext(), mediaId, albumId, rid, sz);
                     return imageResponse(img);
                 }
                 if (path.equals("/rcover")) {
                     String u = uri.getQueryParameter("u");
+                    int sz = parseIntSafe(uri.getQueryParameter("sz"), 240);
                     byte[] img = CoverArtManager.getInstance().getRemoteCoverBytes(
-                            u, ShardYtEngine.getInstance().getHttpClient());
+                            u, ShardYtEngine.getInstance().getHttpClient(), sz);
                     return imageResponse(img);
+                }
+                if (path.equals("/peaks")) {
+                    long mediaId = parseLongSafe(uri.getQueryParameter("mid"), -1L);
+                    return jsonResponse(200, WaveformExtractor.getInstance()
+                            .getPeaksJson(getApplicationContext(), mediaId).toString());
+                }
+                if (path.equals("/lyrics")) {
+                    String title = uri.getQueryParameter("title");
+                    String artist = uri.getQueryParameter("artist");
+                    String album = uri.getQueryParameter("album");
+                    int dur = parseIntSafe(uri.getQueryParameter("dur"), 0);
+                    long mid = parseLongSafe(uri.getQueryParameter("mid"), -1L);
+                    return jsonResponse(200, LyricsManager.getInstance()
+                            .getLyrics(getApplicationContext(), title, artist, album, dur, mid).toString());
                 }
                 if (path.equals("/library")) {
                     if (!hasAudioPermission()) {
@@ -502,7 +522,7 @@ public class MainActivity extends Activity {
                     String kind = uri.getQueryParameter("kind");
                     String source = uri.getQueryParameter("source");
                     if (q == null || q.trim().isEmpty()) {
-                        return jsonResponse(200, "{\"ok\":true,\"items\":[],\"nextToken\":null}");
+                        return jsonResponse(200, "{\"ok\":true,\"topAlbums\":[],\"items\":[],\"nextToken\":null}");
                     }
                     return jsonResponse(200, ShardYtEngine.getInstance().search(q, kind != null ? kind : "tracks", source).toString());
                 }
@@ -511,13 +531,15 @@ public class MainActivity extends Activity {
                 }
                 if (path.equals("/ytalbum")) {
                     String id = uri.getQueryParameter("id");
+                    String src = uri.getQueryParameter("source");
                     if (id == null || id.trim().isEmpty()) return errorJson(400, "Пустой ID альбома");
-                    return jsonResponse(200, ShardYtEngine.getInstance().fetchAlbum(id).toString());
+                    return jsonResponse(200, ShardYtEngine.getInstance().fetchAlbum(id, src).toString());
                 }
                 if (path.equals("/ytartist")) {
                     String id = uri.getQueryParameter("id");
+                    String src = uri.getQueryParameter("source");
                     if (id == null || id.trim().isEmpty()) return errorJson(400, "Пустой ID автора");
-                    return jsonResponse(200, ShardYtEngine.getInstance().fetchArtist(id, uri.getQueryParameter("name")).toString());
+                    return jsonResponse(200, ShardYtEngine.getInstance().fetchArtist(id, uri.getQueryParameter("name"), src).toString());
                 }
             } catch (Throwable t) {
                 return errorJson(502, ShardYtEngine.safeMsg(t));

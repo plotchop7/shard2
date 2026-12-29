@@ -98,6 +98,10 @@ public final class ShardYtEngine {
         boolean isCancelled();
     }
 
+    public interface ProgressCallback {
+        void onProgress(int percent);
+    }
+
     public static final class CleanedMeta {
         public final String title;
         public final String artist;
@@ -144,11 +148,13 @@ public final class ShardYtEngine {
         final SearchQueryHandler handler;
         final Page nextPage;
         final String kind;
+        final String sourceTag;
 
-        SearchPageState(SearchQueryHandler handler, Page nextPage, String kind) {
+        SearchPageState(SearchQueryHandler handler, Page nextPage, String kind, String sourceTag) {
             this.handler = handler;
             this.nextPage = nextPage;
             this.kind = kind;
+            this.sourceTag = sourceTag;
         }
     }
 
@@ -169,7 +175,7 @@ public final class ShardYtEngine {
     }
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
-            .connectionPool(new ConnectionPool(5, 25, TimeUnit.SECONDS))
+            .connectionPool(new ConnectionPool(6, 30, TimeUnit.SECONDS))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
@@ -297,7 +303,6 @@ public final class ShardYtEngine {
             int h = Math.max(0, img.getHeight());
             int score;
             if (w > 0 && h > 0) {
-                // Предпочитаем квадратные/близкие к 300-600px, без гигантских 4K
                 int size = Math.min(w, h);
                 score = (size >= 200 && size <= 720) ? (10000 + size) : size;
                 if (Math.abs(w - h) <= 40) score += 2000;
@@ -347,11 +352,14 @@ public final class ShardYtEngine {
 
     public static String cleanAlbumName(String raw, String title, String artist, String playlist) {
         if (raw == null) return "";
-        String clean = stripJunkTags(raw);
+        String clean = stripJunkTags(raw).trim();
+        // Убираем префиксы вроде "Album - ..." или "album-..."
+        clean = clean.replaceFirst("(?i)^album\\s*[-–—:]\\s*", "").trim();
         if (isUnknownText(clean)) return "";
         String low = clean.toLowerCase(Locale.ROOT);
         if (low.equals("shard") || low.equals("music") || low.equals("download") || low.equals("downloads")
-                || low.equals("audio") || low.equals("telegram") || low.equals("bluetooth")) {
+                || low.equals("audio") || low.equals("telegram") || low.equals("bluetooth")
+                || low.equals("album") || low.equals("albums") || low.equals("single") || low.startsWith("album-")) {
             return "";
         }
         if (playlist != null && !playlist.isEmpty() && low.equals(playlist.trim().toLowerCase(Locale.ROOT))) {
@@ -366,10 +374,6 @@ public final class ShardYtEngine {
         return clean;
     }
 
-    /**
-     * Убирает дублирование автора в названии ("Автор - Название" -> только "Название"),
-     * вытаскивает автора из имени файла/названия при пустом теге и чистит мусорные хвосты.
-     */
     public static CleanedMeta cleanTrackMeta(String rawTitle, String rawArtist, String rawAlbum, String rawFileName, String playlist) {
         String artist = isUnknownText(rawArtist) ? "" : cleanArtistName(rawArtist);
         if ("Неизвестный исполнитель".equals(artist)) artist = "";
@@ -384,7 +388,6 @@ public final class ShardYtEngine {
         String title = rawTitle != null ? stripJunkTags(rawTitle) : "";
         if (title.isEmpty()) title = baseFile;
 
-        // Проверяем разделитель "Автор - Название" в title
         Matcher m = PAT_SEP.matcher(title);
         if (m.matches()) {
             String left = m.group(1).trim();
@@ -404,7 +407,6 @@ public final class ShardYtEngine {
             }
         }
 
-        // Если автор всё ещё пустой — пробуем вытащить из имени файла
         if (artist.isEmpty() && !baseFile.isEmpty()) {
             Matcher fm = PAT_SEP.matcher(baseFile);
             if (fm.matches()) {
@@ -415,7 +417,6 @@ public final class ShardYtEngine {
             }
         }
 
-        // Повторная проверка: если title всё ещё начинается с "Artist - "
         if (!artist.isEmpty() && !title.isEmpty()) {
             String aLow = artist.toLowerCase(Locale.ROOT);
             String tLow = title.toLowerCase(Locale.ROOT);
@@ -474,7 +475,7 @@ public final class ShardYtEngine {
 
     // --- ПОИСК, АЛЬБОМЫ, АВТОРЫ ---
 
-    private JSONArray mapSearchInfoItems(List<InfoItem> rawItems, String kind) throws Exception {
+    private JSONArray mapSearchInfoItems(List<InfoItem> rawItems, String kind, String sourceTag) throws Exception {
         JSONArray out = new JSONArray();
         if (rawItems == null) return out;
         Set<String> seen = new HashSet<>();
@@ -497,6 +498,7 @@ public final class ShardYtEngine {
                 o.put("title", meta.title);
                 o.put("artist", meta.artist);
                 o.put("album", "");
+                o.put("source", sourceTag);
                 o.put("thumb", pickBestThumbnail(s.getThumbnails()));
                 o.put("duration", s.getDuration());
                 out.put(o);
@@ -510,6 +512,7 @@ public final class ShardYtEngine {
                 o.put("id", pid);
                 o.put("title", p.getName() != null ? p.getName().trim() : "Альбом");
                 o.put("artist", cleanArtistName(p.getUploaderName()));
+                o.put("source", sourceTag);
                 o.put("thumb", pickBestThumbnail(p.getThumbnails()));
                 o.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
                 out.put(o);
@@ -522,6 +525,7 @@ public final class ShardYtEngine {
                 o.put("kind", "artist");
                 o.put("id", cid);
                 o.put("name", cleanArtistName(c.getName()));
+                o.put("source", sourceTag);
                 o.put("thumb", pickBestThumbnail(c.getThumbnails()));
                 o.put("subs", c.getSubscriberCount() > 0 ? c.getSubscriberCount() : 0);
                 out.put(o);
@@ -530,9 +534,34 @@ public final class ShardYtEngine {
         return out;
     }
 
+    private JSONArray findMatchingTopAlbums(String query, boolean isYtm, String sourceTag) {
+        JSONArray matched = new JSONArray();
+        String qNorm = query.trim().toLowerCase(Locale.ROOT);
+        if (qNorm.length() < 2) return matched;
+        try {
+            String filter = isYtm ? "music_albums" : "playlists";
+            SearchQueryHandler h = ServiceList.YouTube
+                    .getSearchQHFactory()
+                    .fromQuery(query.trim(), Collections.singletonList(filter), "");
+            SearchInfo info = SearchInfo.getInfo(ServiceList.YouTube, h);
+            JSONArray cands = mapSearchInfoItems(info.getRelatedItems(), "albums", sourceTag);
+            for (int i = 0; i < cands.length() && matched.length() < 2; i++) {
+                JSONObject alb = cands.optJSONObject(i);
+                if (alb == null) continue;
+                String tNorm = alb.optString("title", "").trim().toLowerCase(Locale.ROOT);
+                if (!tNorm.isEmpty() && (tNorm.contains(qNorm) || qNorm.contains(tNorm))) {
+                    matched.put(alb);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return matched;
+    }
+
     public JSONObject search(String query, String kind, String source) throws Exception {
         ensureInit();
         boolean isYtm = !"yt".equalsIgnoreCase(source);
+        String sourceTag = isYtm ? "ytm" : "yt";
         String[] filters;
         if (isYtm) {
             if ("albums".equals(kind)) filters = new String[]{"music_albums", "music_playlists"};
@@ -555,7 +584,7 @@ public final class ShardYtEngine {
                         .getSearchQHFactory()
                         .fromQuery(query.trim(), Collections.singletonList(f), "");
                 SearchInfo info = SearchInfo.getInfo(ServiceList.YouTube, handler);
-                JSONArray candidate = mapSearchInfoItems(info.getRelatedItems(), kind);
+                JSONArray candidate = mapSearchInfoItems(info.getRelatedItems(), kind, sourceTag);
                 if (candidate.length() > 0) {
                     mapped = candidate;
                     usedHandler = handler;
@@ -571,14 +600,20 @@ public final class ShardYtEngine {
             throw new IOException("Поиск: " + lastErr);
         }
 
+        // Если ищем треки — проверяем, нет ли точного/частичного совпадения по названию альбома на первые места
+        JSONArray topAlbums = "tracks".equals(kind)
+                ? findMatchingTopAlbums(query, isYtm, sourceTag)
+                : new JSONArray();
+
         String token = null;
         if (usedHandler != null && nextPage != null) {
             token = UUID.randomUUID().toString();
-            searchPages.put(token, new SearchPageState(usedHandler, nextPage, kind));
+            searchPages.put(token, new SearchPageState(usedHandler, nextPage, kind, sourceTag));
         }
 
         JSONObject res = new JSONObject();
         res.put("ok", true);
+        res.put("topAlbums", topAlbums);
         res.put("items", mapped);
         res.put("nextToken", token != null ? token : JSONObject.NULL);
         return res;
@@ -596,12 +631,12 @@ public final class ShardYtEngine {
         ensureInit();
         ListExtractor.InfoItemsPage<InfoItem> page = SearchInfo.getMoreItems(
                 ServiceList.YouTube, state.handler, state.nextPage);
-        JSONArray mapped = mapSearchInfoItems(page.getItems(), state.kind);
+        JSONArray mapped = mapSearchInfoItems(page.getItems(), state.kind, state.sourceTag);
         Page next = page.getNextPage();
         String nextToken = null;
         if (next != null) {
             nextToken = UUID.randomUUID().toString();
-            searchPages.put(nextToken, new SearchPageState(state.handler, next, state.kind));
+            searchPages.put(nextToken, new SearchPageState(state.handler, next, state.kind, state.sourceTag));
         }
         searchPages.remove(token);
 
@@ -612,8 +647,9 @@ public final class ShardYtEngine {
         return res;
     }
 
-    public JSONObject fetchAlbum(String id) throws Exception {
+    public JSONObject fetchAlbum(String id, String sourceTag) throws Exception {
         ensureInit();
+        String tag = "yt".equalsIgnoreCase(sourceTag) ? "yt" : "ytm";
         String url = id.startsWith("http://") || id.startsWith("https://")
                 ? id
                 : "https://www.youtube.com/playlist?list=" + id;
@@ -657,6 +693,7 @@ public final class ShardYtEngine {
             t.put("title", meta.title);
             t.put("artist", meta.artist);
             t.put("album", meta.album);
+            t.put("source", tag);
             t.put("thumb", thumb);
             t.put("trackNumber", num++);
             t.put("duration", st.getDuration() > 0 ? st.getDuration() : 0);
@@ -668,13 +705,15 @@ public final class ShardYtEngine {
         res.put("id", id);
         res.put("title", albumTitle);
         res.put("artist", albumArtist);
+        res.put("source", tag);
         res.put("thumb", albumThumb);
         res.put("tracks", tracks);
         return res;
     }
 
-    public JSONObject fetchArtist(String id, String fallbackName) throws Exception {
+    public JSONObject fetchArtist(String id, String fallbackName, String sourceTag) throws Exception {
         ensureInit();
+        String tag = "yt".equalsIgnoreCase(sourceTag) ? "yt" : "ytm";
         String url = id.startsWith("http://") || id.startsWith("https://")
                 ? id
                 : "https://www.youtube.com/channel/" + id;
@@ -717,6 +756,7 @@ public final class ShardYtEngine {
                             a.put("id", pid);
                             a.put("title", p.getName() != null ? p.getName().trim() : "Релиз");
                             a.put("artist", artistName);
+                            a.put("source", tag);
                             a.put("thumb", pickBestThumbnail(p.getThumbnails()));
                             a.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
                             albums.put(a);
@@ -731,6 +771,7 @@ public final class ShardYtEngine {
                             tr.put("title", meta.title);
                             tr.put("artist", meta.artist);
                             tr.put("album", "");
+                            tr.put("source", tag);
                             tr.put("thumb", pickBestThumbnail(s.getThumbnails()));
                             tr.put("duration", s.getDuration());
                             tracks.put(tr);
@@ -760,6 +801,7 @@ public final class ShardYtEngine {
                             a.put("artist", cleanArtistName(
                                     p.getUploaderName() != null && !p.getUploaderName().isEmpty()
                                             ? p.getUploaderName() : artistName));
+                            a.put("source", tag);
                             a.put("thumb", pickBestThumbnail(p.getThumbnails()));
                             a.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
                             albums.put(a);
@@ -889,16 +931,18 @@ public final class ShardYtEngine {
         }
     }
 
-    // --- НАДЁЖНОЕ ЧАНКОВОЕ СКАЧИВАНИЕ ---
+    // --- НАДЁЖНОЕ ЧАНКОВОЕ СКАЧИВАНИЕ С ПРОГРЕССОМ ---
 
     private long downloadStreamVerified(
             String streamUrl,
             File targetFile,
             CancelCheck cancelCheck,
-            AtomicReference<Call> activeCall
+            AtomicReference<Call> activeCall,
+            ProgressCallback progressCb
     ) throws IOException {
         long offset = 0;
         long totalLen = -1;
+        int lastReportedPct = -1;
 
         try (FileOutputStream fos = new FileOutputStream(targetFile, false)) {
             byte[] ioBuf = new byte[16384];
@@ -1008,6 +1052,13 @@ public final class ShardYtEngine {
                             mem.writeTo(fos);
                             offset += got;
                             chunkWritten = true;
+                            if (progressCb != null && totalLen > 0) {
+                                int pct = (int) Math.min(96, Math.round((offset * 96.0) / totalLen));
+                                if (pct != lastReportedPct) {
+                                    lastReportedPct = pct;
+                                    progressCb.onProgress(pct);
+                                }
+                            }
                         } else {
                             if (offset > 0) throw new IOException("Сервер сбросил Range");
                             long expectedTotal = resp.body().contentLength();
@@ -1021,6 +1072,13 @@ public final class ShardYtEngine {
                                     }
                                     fos.write(ioBuf, 0, n);
                                     readTotal += n;
+                                    if (progressCb != null && expectedTotal > 0) {
+                                        int pct = (int) Math.min(96, Math.round((readTotal * 96.0) / expectedTotal));
+                                        if (pct - lastReportedPct >= 4) {
+                                            lastReportedPct = pct;
+                                            progressCb.onProgress(pct);
+                                        }
+                                    }
                                 }
                             }
                             if (expectedTotal > 0 && readTotal != expectedTotal) {
@@ -1221,7 +1279,8 @@ public final class ShardYtEngine {
             int reqDuration,
             boolean forceFresh,
             CancelCheck cancelCheck,
-            AtomicReference<Call> activeCall
+            AtomicReference<Call> activeCall,
+            ProgressCallback progressCb
     ) throws Exception {
         File workDir = new File(ctx.getCacheDir(), "shard-dl");
         if (!workDir.exists()) workDir.mkdirs();
@@ -1229,6 +1288,7 @@ public final class ShardYtEngine {
         File muxFile = new File(workDir, videoId + ".mux");
 
         try {
+            if (progressCb != null) progressCb.onProgress(2);
             ResolvedStreamInfo info = resolveAudioInfo(videoId, forceFresh);
             if (cancelCheck.isCancelled()) throw new IOException("CANCELLED");
 
@@ -1248,9 +1308,9 @@ public final class ShardYtEngine {
                 if (cancelCheck.isCancelled()) throw new IOException("CANCELLED");
                 if (srcFile.exists()) srcFile.delete();
                 try {
-                    downloadStreamVerified(cand.url, srcFile, cancelCheck, activeCall);
+                    downloadStreamVerified(cand.url, srcFile, cancelCheck, activeCall, progressCb);
                     if (!validateAudioFile(srcFile, expectedDur)) {
-                        throw new IOException("Повреждённый или обрезанный контейнер");
+                        throw new IOException("Повреждённый контейнер");
                     }
                     downloaded = cand;
                     break;
@@ -1290,6 +1350,8 @@ public final class ShardYtEngine {
                 }
             }
 
+            if (progressCb != null) progressCb.onProgress(98);
+
             String base = meta.artist.equals("Неизвестный исполнитель")
                     ? sanitizeFileName(meta.title, videoId)
                     : sanitizeFileName(meta.artist + " - " + meta.title, videoId);
@@ -1297,11 +1359,12 @@ public final class ShardYtEngine {
 
             PublishedTrack saved = publishToShardRoot(ctx, readyFile, fileName, mime, meta.title, meta.artist, meta.album, expectedDur);
 
-            // Сохраняем обложку локально, чтобы работала офлайн и в уведомлениях
             try {
                 CoverArtManager.getInstance().saveDownloadedCover(ctx, saved.mediaId, videoId, thumbUrl, httpClient);
             } catch (Throwable ignored) {
             }
+
+            if (progressCb != null) progressCb.onProgress(100);
 
             JSONObject res = new JSONObject();
             res.put("id", saved.mediaId > 0 ? ("m_" + saved.mediaId) : ("f_" + videoId));

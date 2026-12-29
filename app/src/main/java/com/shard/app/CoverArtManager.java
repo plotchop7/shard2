@@ -34,8 +34,7 @@ public final class CoverArtManager {
         return INSTANCE;
     }
 
-    // 8 MB in-memory cache of ready square JPEG/PNG bytes
-    private final LruCache<String, byte[]> memCache = new LruCache<String, byte[]>(8 * 1024 * 1024) {
+    private final LruCache<String, byte[]> memCache = new LruCache<String, byte[]>(10 * 1024 * 1024) {
         @Override
         protected int sizeOf(String key, byte[] value) {
             return value != null ? value.length : 0;
@@ -79,52 +78,55 @@ public final class CoverArtManager {
     }
 
     /**
-     * Стильная монохромная заглушка для треков без обложки или с заблокированной спам-обложкой.
+     * Заглушка обложки: символ ❖ по центру и ровно одна внешняя линия обводки в цвет этого символа.
      */
     public Bitmap createPlaceholderBitmap(int size) {
         Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bmp);
-        canvas.drawColor(Color.rgb(18, 18, 18));
+        canvas.drawColor(Color.BLACK);
+
+        final int fgColor = Color.rgb(142, 142, 142);
+
+        // Одна внешняя линия обводки по периметру в цвет символа
+        float strokeW = Math.max(2f, size * 0.024f);
+        float inset = strokeW * 0.5f + size * 0.015f;
+        float cornerR = size * 0.14f;
+        Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        borderPaint.setStyle(Paint.Style.STROKE);
+        borderPaint.setStrokeWidth(strokeW);
+        borderPaint.setColor(fgColor);
+        canvas.drawRoundRect(new RectF(inset, inset, size - inset, size - inset), cornerR, cornerR, borderPaint);
+
+        // Геометрический символ ❖ (четыре ромба по осям вокруг центра)
+        Paint symPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        symPaint.setStyle(Paint.Style.FILL);
+        symPaint.setColor(fgColor);
 
         float cx = size * 0.5f;
         float cy = size * 0.5f;
+        float dist = size * 0.145f;
+        float r = size * 0.105f;
 
-        Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        ringPaint.setStyle(Paint.Style.STROKE);
-        ringPaint.setColor(Color.rgb(36, 36, 36));
-        ringPaint.setStrokeWidth(Math.max(1.5f, size * 0.012f));
-        canvas.drawCircle(cx, cy, size * 0.36f, ringPaint);
-
-        ringPaint.setColor(Color.rgb(28, 28, 28));
-        canvas.drawCircle(cx, cy, size * 0.24f, ringPaint);
-
-        // Лаконичный ромб-осколок (shard) в центре
-        Paint shardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        shardPaint.setStyle(Paint.Style.FILL);
-        shardPaint.setColor(Color.rgb(120, 120, 120));
-
-        float rOuter = size * 0.145f;
-        float rInner = size * 0.095f;
-        Path p = new Path();
-        p.moveTo(cx, cy - rOuter);
-        p.lineTo(cx + rInner, cy);
-        p.lineTo(cx, cy + rOuter);
-        p.lineTo(cx - rInner, cy);
-        p.close();
-        canvas.drawPath(p, shardPaint);
-
-        // Тонкий внутренний вырез для чистоты силуэта
-        Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        dotPaint.setStyle(Paint.Style.FILL);
-        dotPaint.setColor(Color.rgb(18, 18, 18));
-        canvas.drawCircle(cx, cy, size * 0.028f, dotPaint);
+        drawDiamond(canvas, cx, cy - dist, r, symPaint);
+        drawDiamond(canvas, cx + dist, cy, r, symPaint);
+        drawDiamond(canvas, cx, cy + dist, r, symPaint);
+        drawDiamond(canvas, cx - dist, cy, r, symPaint);
 
         return bmp;
     }
 
+    private void drawDiamond(Canvas canvas, float x, float y, float r, Paint paint) {
+        Path p = new Path();
+        p.moveTo(x, y - r);
+        p.lineTo(x + r, y);
+        p.lineTo(x, y + r);
+        p.lineTo(x - r, y);
+        p.close();
+        canvas.drawPath(p, paint);
+    }
+
     /**
-     * Детектит рекламную спам-обложку muzmo.ru ("БЕСПЛАТНАЯ МУЗЫКА" с белым фоном,
-     * сине-голубыми наушниками сверху справа и красным динамиком справа от центра).
+     * Детектит рекламную спам-обложку muzmo.ru ("БЕСПЛАТНАЯ МУЗЫКА").
      */
     public static boolean isBannedCover(Bitmap bmp) {
         if (bmp == null || bmp.getWidth() < 16 || bmp.getHeight() < 16) return false;
@@ -163,32 +165,17 @@ public final class CoverArtManager {
                         if (isWhite) cornerWhite++;
                     }
 
-                    // Голубая дуга наушников (справа вверху)
                     if (x >= 25 && x <= 40 && y >= 6 && y <= 21) {
-                        if (b > 165 && g > 115 && r < 110 && (b - r) > 65) {
-                            cyanTopRight++;
-                        }
+                        if (b > 165 && g > 115 && r < 110 && (b - r) > 65) cyanTopRight++;
                     }
-
-                    // Красный круглый динамик наушников (справа по центру)
                     if (x >= 26 && x <= 38 && y >= 17 && y <= 28) {
-                        if (r > 155 && g < 95 && b < 95 && (r - g) > 65) {
-                            redMidRight++;
-                        }
+                        if (r > 155 && g < 95 && b < 95 && (r - g) > 65) redMidRight++;
                     }
-
-                    // Красная буква "o" в muzmo в середине
                     if (x >= 18 && x <= 30 && y >= 14 && y <= 24) {
-                        if (r > 150 && g < 90 && b < 90) {
-                            redTextMid++;
-                        }
+                        if (r > 150 && g < 90 && b < 90) redTextMid++;
                     }
-
-                    // Тёмно-синяя надпись "БЕСПЛАТНАЯ МУЗЫКА" в нижней трети
                     if (x >= 4 && x <= 44 && y >= 31 && y <= 45) {
-                        if (b > 55 && r < 65 && g < 85 && (b - r) >= 15) {
-                            darkBlueBottom++;
-                        }
+                        if (b > 55 && r < 65 && g < 85 && (b - r) >= 15) darkBlueBottom++;
                     }
                 }
             }
@@ -196,12 +183,10 @@ public final class CoverArtManager {
             float whiteRatio = whiteTotal / (float) (w * h);
             float cornerRatio = cornerTotal > 0 ? (cornerWhite / (float) cornerTotal) : 0f;
 
-            // Точное попадание по характерной цветовой геометрии muzmo.ru
             if (whiteRatio >= 0.45f && cornerRatio >= 0.65f
                     && cyanTopRight >= 5 && redMidRight >= 4 && darkBlueBottom >= 10) {
                 return true;
             }
-            // Вариант с обрезкой/масштабом той же картинки
             if (whiteRatio >= 0.50f && cornerRatio >= 0.75f
                     && cyanTopRight >= 4 && (redMidRight + redTextMid) >= 7 && darkBlueBottom >= 6) {
                 return true;
@@ -223,7 +208,6 @@ public final class CoverArtManager {
         if (w <= 0 || h <= 0) return null;
 
         int side = Math.min(w, h);
-        // Для 16:9 превью YouTube немного аккуратнее режем центр (квадрат по высоте)
         int x = (w - side) / 2;
         int y = (h - side) / 2;
         Bitmap cropped = Bitmap.createBitmap(src, x, y, side, side);
@@ -256,18 +240,18 @@ public final class CoverArtManager {
         if (decoded == null) return;
         try {
             if (isBannedCover(decoded)) return;
-            Bitmap sq = cropSquareAndScale(decoded, 400);
+            Bitmap sq = cropSquareAndScale(decoded, 544);
             if (sq == null) return;
             try {
-                byte[] jpg = compressJpeg(sq, 86);
+                byte[] jpg = compressJpeg(sq, 88);
                 File dir = getCoversDir(ctx);
                 if (mediaId > 0) {
                     writeBytesAtomic(new File(dir, "m_" + mediaId + ".jpg"), jpg);
-                    memCache.put("m_" + mediaId, jpg);
+                    memCache.put("m_" + mediaId + "_220", jpg);
+                    memCache.put("m_" + mediaId + "_544", jpg);
                 }
                 if (remoteId != null && !remoteId.isEmpty()) {
                     writeBytesAtomic(new File(dir, "yt_" + remoteId + ".jpg"), jpg);
-                    memCache.put("yt_" + remoteId, jpg);
                 }
             } finally {
                 sq.recycle();
@@ -321,20 +305,18 @@ public final class CoverArtManager {
         }
     }
 
-    /**
-     * Возвращает готовые байты обложки для WebView (локальный трек). Если нет или забанена — возвращает монохромную заглушку.
-     */
     public byte[] getLocalCoverBytes(Context ctx, long mediaId, long albumId, String remoteId, int size) {
-        String key = "m_" + mediaId;
+        int bucket = size > 300 ? 544 : 220;
+        String key = "m_" + mediaId + "_" + bucket;
         byte[] cached = memCache.get(key);
         if (cached != null) return cached;
 
-        Bitmap bmp = loadLocalCoverBitmap(ctx, mediaId, albumId, remoteId, size);
+        Bitmap bmp = loadLocalCoverBitmap(ctx, mediaId, albumId, remoteId, bucket);
         if (bmp == null) {
             return getPlaceholderBytes();
         }
         try {
-            byte[] jpg = compressJpeg(bmp, 84);
+            byte[] jpg = compressJpeg(bmp, bucket > 300 ? 88 : 84);
             memCache.put(key, jpg);
             return jpg;
         } finally {
@@ -342,13 +324,9 @@ public final class CoverArtManager {
         }
     }
 
-    /**
-     * Загружает Bitmap обложки локального трека (с фильтрацией muzmo.ru). Возвращает null, если обложки нет или она забанена.
-     */
     public Bitmap loadLocalCoverBitmap(Context ctx, long mediaId, long albumId, String remoteId, int targetSize) {
         File dir = getCoversDir(ctx);
 
-        // 1. Сохранённая обложка (например, от YouTube загрузки)
         if (mediaId > 0) {
             byte[] saved = readFileBytes(new File(dir, "m_" + mediaId + ".jpg"));
             Bitmap b = decodeAndFilter(saved, targetSize);
@@ -360,7 +338,6 @@ public final class CoverArtManager {
             if (b != null) return b;
         }
 
-        // 2. Встроенная обложка конкретного аудиофайла (отдельная обложка на каждый трек)
         if (mediaId > 0) {
             Uri audioUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId);
             MediaMetadataRetriever mmr = new MediaMetadataRetriever();
@@ -370,7 +347,6 @@ public final class CoverArtManager {
                 if (art != null && art.length > 100) {
                     Bitmap b = decodeAndFilter(art, targetSize);
                     if (b != null) return b;
-                    // Если встроенная картинка была, но она ЗАБАНЕНА (muzmo.ru) — не падаем на albumArt, сразу возвращаем null!
                     return null;
                 }
             } catch (Throwable ignored) {
@@ -378,7 +354,6 @@ public final class CoverArtManager {
                 try { mmr.release(); } catch (Throwable ignored) {}
             }
 
-            // 3. Системный thumbnail из MediaStore (Android 10+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
                     Bitmap thumb = ctx.getContentResolver().loadThumbnail(
@@ -397,7 +372,6 @@ public final class CoverArtManager {
             }
         }
 
-        // 4. Fallback на albumart по albumId
         if (albumId > 0) {
             Uri artUri = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), albumId);
             ContentResolver cr = ctx.getContentResolver();
@@ -421,16 +395,21 @@ public final class CoverArtManager {
         return null;
     }
 
-    public byte[] getRemoteCoverBytes(String url, OkHttpClient client) {
+    public byte[] getRemoteCoverBytes(String url, OkHttpClient client, int size) {
         if (url == null || url.isEmpty()) return getPlaceholderBytes();
-        String key = "u_" + url.hashCode();
+        int bucket = size > 300 ? 544 : 240;
+        String sizedUrl = resizeGoogleCoverUrl(url, bucket);
+        String key = "u_" + sizedUrl.hashCode() + "_" + bucket;
         byte[] cached = memCache.get(key);
         if (cached != null) return cached;
 
-        Bitmap bmp = loadRemoteCoverBitmap(url, client, 256);
+        Bitmap bmp = loadRemoteCoverBitmap(sizedUrl, client, bucket);
+        if (bmp == null && !sizedUrl.equals(url)) {
+            bmp = loadRemoteCoverBitmap(url, client, bucket);
+        }
         if (bmp == null) return getPlaceholderBytes();
         try {
-            byte[] jpg = compressJpeg(bmp, 84);
+            byte[] jpg = compressJpeg(bmp, bucket > 300 ? 88 : 84);
             memCache.put(key, jpg);
             return jpg;
         } finally {
@@ -442,6 +421,16 @@ public final class CoverArtManager {
         if (url == null || url.isEmpty()) return null;
         byte[] raw = fetchRemoteBytes(url, client);
         return decodeAndFilter(raw, targetSize);
+    }
+
+    public static String resizeGoogleCoverUrl(String url, int side) {
+        if (url == null) return "";
+        if (url.contains("googleusercontent.com") || url.contains("ggpht.com")) {
+            String out = url.replaceAll("=w\\d+-h\\d+", "=w" + side + "-h" + side);
+            out = out.replaceAll("=s\\d+(?=-|$)", "=s" + side);
+            return out;
+        }
+        return url;
     }
 
     private Bitmap decodeAndFilter(byte[] raw, int targetSize) {

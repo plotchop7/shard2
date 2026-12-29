@@ -67,6 +67,7 @@ public class ShardDownloadService extends Service {
     private static final Deque<QueueItem> queue = new ArrayDeque<>();
     private static final Set<String> queuedIds = new HashSet<>();
     private static volatile QueueItem activeItem = null;
+    private static volatile int activeProgress = 0;
     private static volatile int total = 0;
     private static volatile int done = 0;
     private static volatile int failed = 0;
@@ -102,6 +103,7 @@ public class ShardDownloadService extends Service {
                         ? (activeItem.attempts > 0 ? ("Повтор: " + activeItem.title) : activeItem.title)
                         : "");
                 o.put("activeId", activeItem != null ? activeItem.remoteId : "");
+                o.put("activeProgress", activeItem != null ? activeProgress : 0);
                 o.put("done", done);
                 o.put("total", total);
                 o.put("pending", pending);
@@ -110,10 +112,33 @@ public class ShardDownloadService extends Service {
                 JSONArray qIds = new JSONArray();
                 for (String id : queuedIds) qIds.put(id);
                 o.put("queuedIds", qIds);
+
+                JSONArray items = new JSONArray();
+                if (activeItem != null) {
+                    JSONObject it = new JSONObject();
+                    it.put("remoteId", activeItem.remoteId);
+                    it.put("title", activeItem.title);
+                    it.put("artist", activeItem.artist);
+                    it.put("thumb", activeItem.thumb);
+                    it.put("progress", activeProgress);
+                    it.put("state", paused ? "paused" : "active");
+                    items.put(it);
+                }
+                for (QueueItem qi : queue) {
+                    JSONObject it = new JSONObject();
+                    it.put("remoteId", qi.remoteId);
+                    it.put("title", qi.title);
+                    it.put("artist", qi.artist);
+                    it.put("thumb", qi.thumb);
+                    it.put("progress", 0);
+                    it.put("state", "queued");
+                    items.put(it);
+                }
+                o.put("items", items);
                 return o.toString();
             }
         } catch (Exception e) {
-            return "{\"isVisible\":false,\"queuedIds\":[]}";
+            return "{\"isVisible\":false,\"queuedIds\":[],\"items\":[]}";
         }
     }
 
@@ -187,6 +212,7 @@ public class ShardDownloadService extends Service {
                 paused = false;
                 note = "";
                 lastError = "";
+                activeProgress = 0;
                 stillRunning = running;
                 if (!stillRunning) {
                     activeItem = null;
@@ -213,6 +239,7 @@ public class ShardDownloadService extends Service {
                     done = 0;
                     failed = 0;
                     lastError = "";
+                    activeProgress = 0;
                 }
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject it = arr.optJSONObject(i);
@@ -271,10 +298,12 @@ public class ShardDownloadService extends Service {
                 synchronized (LOCK) {
                     if (paused || queue.isEmpty()) {
                         activeItem = null;
+                        activeProgress = 0;
                         break;
                     }
                     item = queue.pollFirst();
                     activeItem = item;
+                    activeProgress = 0;
                     note = "";
                 }
                 if (item == null) continue;
@@ -283,7 +312,7 @@ public class ShardDownloadService extends Service {
                 updateNotification(true);
                 notifyState();
 
-                long nextDelayMs = 1200L;
+                long nextDelayMs = 1100L;
                 try {
                     JSONObject trackJson = ShardYtEngine.getInstance().downloadAndPublish(
                             getApplicationContext(),
@@ -295,12 +324,17 @@ public class ShardDownloadService extends Service {
                             item.duration,
                             item.attempts > 0,
                             () -> gen.get() != myGen,
-                            activeCall
+                            activeCall,
+                            pct -> {
+                                activeProgress = pct;
+                                notifyState();
+                            }
                     );
                     synchronized (LOCK) {
                         queuedIds.remove(item.remoteId);
                         done++;
                         completedSeq++;
+                        activeProgress = 100;
                     }
                     ShardPlaybackService.TrackItem localTrack = ShardPlaybackService.TrackItem.fromJson(trackJson);
                     if (localTrack != null) {
@@ -331,6 +365,7 @@ public class ShardDownloadService extends Service {
                 } finally {
                     synchronized (LOCK) {
                         activeItem = null;
+                        activeProgress = 0;
                     }
                     notifyState();
                 }
@@ -357,6 +392,7 @@ public class ShardDownloadService extends Service {
                 } else {
                     running = false;
                     activeItem = null;
+                    activeProgress = 0;
                     stayPaused = paused && !queue.isEmpty();
                     if (!stayPaused && queue.isEmpty()) {
                         int okCnt = done;

@@ -31,18 +31,18 @@ jobs:
       - name: Prepare Direct APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/shard (${{ github.run_number }}).apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/shard${{ github.run_number }}.apk"
 
       - name: Publish Direct APK to Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: shard (${{ github.run_number }})
+          tag_name: shard${{ github.run_number }}
+          name: shard${{ github.run_number }}
           make_latest: true
           files: dist/*.apk
 
       - name: Upload Backup Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shard-apk-${{ github.run_number }}
+          name: shard${{ github.run_number }}
           path: dist/*.apk

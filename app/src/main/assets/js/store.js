@@ -28,6 +28,8 @@
   const dlMap = loadJson(DL_MAP_KEY, {});
   const validSources = ['ytm', 'yt', 'local'];
 
+  let lastLibSig = '';
+
   const state = {
     settings: {
       searchSource: validSources.includes(saved.searchSource) ? saved.searchSource : 'ytm',
@@ -38,6 +40,7 @@
     remoteToLocal: {},
     trackOrder: [],
     playlists: [],
+    localAlbums: [],
     savedRemoteIds: new Set(Object.keys(dlMap)),
     playback: {
       currentTrackId: null,
@@ -95,6 +98,31 @@
     if (dirty) saveDlMap();
   }
 
+  function rebuildLocalAlbums(tracksMap, order) {
+    const map = new Map();
+    order.forEach((id) => {
+      const t = tracksMap[id];
+      if (!t || !t.album) return;
+      const key = t.album.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          name: t.album,
+          artist: t.artist || '',
+          sampleTrack: t,
+          trackIds: []
+        });
+      }
+      map.get(key).trackIds.push(id);
+    });
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  }
+
+  function computeLibrarySignature(playlists, tracks) {
+    const plPart = playlists.map((p) => `${p.name}:${p.trackIds.length}`).join('|');
+    const trPart = tracks.map((t) => `${t.id}:${t.title}:${t.artist}:${t.album}:${t.playlist}:${t.duration}`).join(';');
+    return `${plPart}##${trPart}`;
+  }
+
   const Store = {
     getState() {
       return state;
@@ -129,6 +157,7 @@
           albumId: -1,
           filePath: '',
           isRemote: true,
+          source: raw.source || 'ytm',
           title: raw.title || 'Без названия',
           artist: raw.artist || 'Неизвестный исполнитель',
           album: raw.album || '',
@@ -149,29 +178,42 @@
         if (name) plMap.set(name, []);
       });
 
+      const validTracks = [];
       (tracksList || []).forEach((t) => {
         if (!t || !t.id) return;
         nextTracks[t.id] = t;
         nextOrder.push(t.id);
+        validTracks.push(t);
         if (t.playlist) {
           if (!plMap.has(t.playlist)) plMap.set(t.playlist, []);
           plMap.get(t.playlist).push(t.id);
         }
       });
 
-      reconcileDlMap(nextTracks);
-
-      state.tracks = nextTracks;
-      state.trackOrder = nextOrder;
-      state.playlists = Array.from(plMap.entries())
+      const nextPlaylists = Array.from(plMap.entries())
         .map(([name, trackIds]) => ({ name, trackIds }))
         .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 
+      reconcileDlMap(nextTracks);
+
+      const newSig = computeLibrarySignature(nextPlaylists, validTracks);
+      if (newSig === lastLibSig && state.trackOrder.length > 0) {
+        // Ничего не изменилось — не трогаем DOM, чтобы экран вообще не моргал!
+        return false;
+      }
+      lastLibSig = newSig;
+
+      state.tracks = nextTracks;
+      state.trackOrder = nextOrder;
+      state.playlists = nextPlaylists;
+      state.localAlbums = rebuildLocalAlbums(nextTracks, nextOrder);
+
       emit('library');
+      return true;
     },
     addDownloadedTrack(t) {
       if (!t || !t.id) return;
-      const clean = { ...t, isRemote: false };
+      const clean = { ...t, isRemote: false, source: '' };
       state.tracks[clean.id] = clean;
       if (!state.trackOrder.includes(clean.id)) {
         state.trackOrder.unshift(clean.id);
@@ -186,10 +228,15 @@
         };
         saveDlMap();
       }
+      state.localAlbums = rebuildLocalAlbums(state.tracks, state.trackOrder);
+      lastLibSig = '';
       emit('library');
     },
     getPlaylist(name) {
       return state.playlists.find((p) => p.name === name) || null;
+    },
+    getLocalAlbum(name) {
+      return state.localAlbums.find((a) => a.name === name) || null;
     },
     setPosition(sec) {
       if (Number.isFinite(sec) && sec >= 0) state.playback.position = sec;
@@ -223,6 +270,7 @@
             albumId: -1,
             filePath: '',
             isRemote: true,
+            source: t.source || 'ytm',
             title: t.title || 'Без названия',
             artist: t.artist || '',
             album: t.album || '',

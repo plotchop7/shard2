@@ -27,23 +27,28 @@
     return decodeURIComponent(escape(binary));
   }
 
-  function coverUrlForTrack(t) {
+  function coverUrlForTrack(t, size = 220) {
     if (!t) return '/cover?ph=1';
     if (!t.isRemote && Number(t.mediaId) > 0) {
       let u = `/cover?mid=${encodeURIComponent(t.mediaId)}`;
       if (Number(t.albumId) > 0) u += `&aid=${encodeURIComponent(t.albumId)}`;
       if (t.remoteId) u += `&rid=${encodeURIComponent(t.remoteId)}`;
+      if (size > 300) u += `&sz=${size}`;
       return u;
     }
     if (t.thumb) {
-      return `/rcover?u=${encodeURIComponent(t.thumb)}`;
+      let u = `/rcover?u=${encodeURIComponent(t.thumb)}`;
+      if (size > 300) u += `&sz=${size}`;
+      return u;
     }
     return '/cover?ph=1';
   }
 
-  function coverUrlForThumb(url) {
+  function coverUrlForThumb(url, size = 240) {
     if (!url) return '/cover?ph=1';
-    return `/rcover?u=${encodeURIComponent(url)}`;
+    let u = `/rcover?u=${encodeURIComponent(url)}`;
+    if (size > 300) u += `&sz=${size}`;
+    return u;
   }
 
   async function fetchLocalJson(path, timeoutMs = 28000) {
@@ -74,7 +79,7 @@
     coverUrlForThumb,
 
     async nativeYtSearch(query, kind, source = 'ytm') {
-      if (!isLocalAndroidHost()) return { items: [], nextToken: null };
+      if (!isLocalAndroidHost()) return { topAlbums: [], items: [], nextToken: null };
       return fetchLocalJson(
         `/ytsearch?q=${encodeURIComponent(query)}&kind=${encodeURIComponent(kind)}&source=${encodeURIComponent(source)}`
       );
@@ -85,14 +90,34 @@
       return fetchLocalJson(`/ytsearchmore?token=${encodeURIComponent(token)}`);
     },
 
-    async nativeYtAlbum(id) {
+    async nativeYtAlbum(id, source = 'ytm') {
       if (!isLocalAndroidHost()) return null;
-      return fetchLocalJson(`/ytalbum?id=${encodeURIComponent(id)}`, 35000);
+      return fetchLocalJson(`/ytalbum?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}`, 35000);
     },
 
-    async nativeYtArtist(id, name = '') {
+    async nativeYtArtist(id, name = '', source = 'ytm') {
       if (!isLocalAndroidHost()) return null;
-      return fetchLocalJson(`/ytartist?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}`, 35000);
+      return fetchLocalJson(`/ytartist?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}&source=${encodeURIComponent(source)}`, 35000);
+    },
+
+    async fetchTrackPeaks(mediaId) {
+      if (!isLocalAndroidHost() || !(Number(mediaId) > 0)) return null;
+      try {
+        const data = await fetchLocalJson(`/peaks?mid=${encodeURIComponent(mediaId)}`, 15000);
+        return Array.isArray(data.peaks) ? data.peaks : null;
+      } catch (_) {
+        return null;
+      }
+    },
+
+    async fetchLyrics(track) {
+      if (!isLocalAndroidHost() || !track) return { found: false, synced: false, lines: [] };
+      const q = `/lyrics?title=${encodeURIComponent(track.title || '')}`
+        + `&artist=${encodeURIComponent(track.artist || '')}`
+        + `&album=${encodeURIComponent(track.album || '')}`
+        + `&dur=${encodeURIComponent(Math.round(Number(track.duration) || 0))}`
+        + `&mid=${encodeURIComponent(Number(track.mediaId) || -1)}`;
+      return fetchLocalJson(q, 20000);
     },
 
     enqueueNativeDownloads(items) {
@@ -148,6 +173,7 @@
         filePath: '',
         remoteId: null,
         isRemote: false,
+        source: '',
         title: String(it.title || 'Без названия').trim(),
         artist: String(it.artist || 'Неизвестный исполнитель').trim(),
         album: String(it.album || '').trim(),
@@ -172,6 +198,7 @@
         filePath: String(t.filePath || ''),
         remoteId: String(t.remoteId || ''),
         isRemote: Boolean(t.isRemote),
+        source: String(t.source || (t.isRemote ? 'ytm' : '')),
         title: String(t.title || 'Без названия'),
         artist: String(t.artist || ''),
         album: String(t.album || ''),

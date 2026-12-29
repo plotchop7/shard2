@@ -14,12 +14,14 @@
     paused: false,
     activeTitle: '',
     activeId: '',
+    activeProgress: 0,
     done: 0,
     total: 0,
     pending: 0,
     failed: 0,
     note: '',
-    queuedSet: new Set()
+    queuedSet: new Set(),
+    items: []
   };
 
   function emit() {
@@ -60,12 +62,14 @@
       paused: Boolean(raw.paused),
       activeTitle: String(raw.activeTitle || ''),
       activeId: String(raw.activeId || ''),
+      activeProgress: Number(raw.activeProgress) || 0,
       done: Number(raw.done) || 0,
       total: Number(raw.total) || 0,
       pending: Number(raw.pending) || 0,
       failed: Number(raw.failed) || 0,
       note: String(raw.note || ''),
-      queuedSet: new Set(Array.isArray(raw.queuedIds) ? raw.queuedIds : [])
+      queuedSet: new Set(Array.isArray(raw.queuedIds) ? raw.queuedIds : []),
+      items: Array.isArray(raw.items) ? raw.items : []
     };
     emit();
   }
@@ -106,11 +110,13 @@
         running: dlSnap.running,
         paused: dlSnap.paused,
         activeTitle: dlSnap.activeTitle,
+        activeProgress: dlSnap.activeProgress,
         done: dlSnap.done,
         total: dlSnap.total,
         pending: dlSnap.pending,
         failed: dlSnap.failed,
-        note: dlSnap.note
+        note: dlSnap.note,
+        items: dlSnap.items.slice()
       };
     },
 
@@ -123,21 +129,39 @@
 
     getCachedSearch(query, kind, source) {
       const cached = cacheGet(searchCache, searchKey(query, kind, source));
-      return cached ? { items: cached.items.slice(), nextpage: cached.nextpage } : null;
+      return cached ? {
+        topAlbums: (cached.topAlbums || []).slice(),
+        items: cached.items.slice(),
+        nextpage: cached.nextpage
+      } : null;
     },
 
     async search(query, kind = 'tracks', source = 'ytm', force = false) {
       const q = String(query || '').trim();
-      if (!q) return { items: [], nextpage: null };
+      if (!q) return { topAlbums: [], items: [], nextpage: null };
       const key = searchKey(q, kind, source);
       if (!force) {
         const cached = cacheGet(searchCache, key);
-        if (cached) return { items: cached.items.slice(), nextpage: cached.nextpage };
+        if (cached) {
+          return {
+            topAlbums: (cached.topAlbums || []).slice(),
+            items: cached.items.slice(),
+            nextpage: cached.nextpage
+          };
+        }
       }
       const res = await Shard.Bridge.nativeYtSearch(q, kind, source);
-      const entry = { items: res.items || [], nextpage: res.nextToken || null };
+      const entry = {
+        topAlbums: res.topAlbums || [],
+        items: res.items || [],
+        nextpage: res.nextToken || null
+      };
       cacheSet(searchCache, key, entry, 40);
-      return { items: entry.items.slice(), nextpage: entry.nextpage };
+      return {
+        topAlbums: entry.topAlbums.slice(),
+        items: entry.items.slice(),
+        nextpage: entry.nextpage
+      };
     },
 
     async searchNextPage(query, kind, source, token) {
@@ -158,14 +182,15 @@
       return { items: added, nextpage: next };
     },
 
-    async fetchAlbum(playlistId, fallbackTitle = '', fallbackArtist = '') {
+    async fetchAlbum(playlistId, fallbackTitle = '', fallbackArtist = '', source = 'ytm') {
       const cached = cacheGet(albumCache, playlistId);
       if (cached) return cached;
-      const data = await Shard.Bridge.nativeYtAlbum(playlistId);
+      const data = await Shard.Bridge.nativeYtAlbum(playlistId, source);
       const res = {
         id: data.id || playlistId,
         title: data.title || fallbackTitle || 'Альбом',
         artist: data.artist || fallbackArtist || 'Неизвестный исполнитель',
+        source: data.source || source || 'ytm',
         thumb: data.thumb || '',
         tracks: data.tracks || []
       };
@@ -173,10 +198,10 @@
       return res;
     },
 
-    async fetchArtist(channelId, fallbackName = '') {
+    async fetchArtist(channelId, fallbackName = '', source = 'ytm') {
       const cached = cacheGet(artistCache, channelId);
       if (cached) return cached;
-      const data = await Shard.Bridge.nativeYtArtist(channelId, fallbackName);
+      const data = await Shard.Bridge.nativeYtArtist(channelId, fallbackName, source);
       const res = {
         id: data.id || channelId,
         name: data.name || fallbackName || 'Исполнитель',
@@ -210,14 +235,14 @@
       return batch.length;
     },
 
-    async enqueueAlbumById(playlistId, fallbackTitle = '', fallbackArtist = '') {
-      const alb = await this.fetchAlbum(playlistId, fallbackTitle, fallbackArtist);
+    async enqueueAlbumById(playlistId, fallbackTitle = '', fallbackArtist = '', source = 'ytm') {
+      const alb = await this.fetchAlbum(playlistId, fallbackTitle, fallbackArtist, source);
       return this.enqueueTracks(alb.tracks);
     },
 
     async enqueueAlbumsBatch(albums) {
       for (const alb of (albums || [])) {
-        try { await this.enqueueAlbumById(alb.id, alb.title, alb.artist); } catch (_) {}
+        try { await this.enqueueAlbumById(alb.id, alb.title, alb.artist, alb.source || 'ytm'); } catch (_) {}
       }
     },
 

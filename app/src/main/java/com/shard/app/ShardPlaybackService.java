@@ -69,8 +69,8 @@ public class ShardPlaybackService extends Service {
     public static final String ACTION_CYCLE_REPEAT = "com.shard.app.CYCLE_REPEAT";
     public static final String ACTION_STOP = "com.shard.app.STOP";
 
-    // repeatMode: 0 = loop queue (default), 1 = repeat single track
-    public static final int REPEAT_ALL = 0;
+    // repeatMode: 0 = нет (обычная очередь), 1 = по кругу (текущий трек)
+    public static final int REPEAT_OFF = 0;
     public static final int REPEAT_ONE = 1;
 
     public static final class TrackItem {
@@ -80,6 +80,7 @@ public class ShardPlaybackService extends Service {
         public final String filePath;
         public final String remoteId;
         public final boolean isRemote;
+        public final String source;
         public final String title;
         public final String artist;
         public final String album;
@@ -88,7 +89,7 @@ public class ShardPlaybackService extends Service {
 
         public TrackItem(
                 String id, long mediaId, long albumId, String filePath, String remoteId,
-                boolean isRemote, String title, String artist, String album, String thumb, int duration
+                boolean isRemote, String source, String title, String artist, String album, String thumb, int duration
         ) {
             this.id = id != null ? id : "";
             this.mediaId = mediaId;
@@ -96,6 +97,7 @@ public class ShardPlaybackService extends Service {
             this.filePath = filePath != null ? filePath : "";
             this.remoteId = remoteId != null ? remoteId : "";
             this.isRemote = isRemote;
+            this.source = source != null ? source.trim() : "";
             this.title = (title != null && !title.trim().isEmpty()) ? title.trim() : "Без названия";
             this.artist = artist != null ? artist.trim() : "";
             this.album = album != null ? album.trim() : "";
@@ -111,6 +113,7 @@ public class ShardPlaybackService extends Service {
             String filePath = o.optString("filePath", "");
             String remoteId = o.optString("remoteId", "");
             boolean isRemote = o.optBoolean("isRemote", mediaId <= 0 && filePath.isEmpty() && !remoteId.isEmpty());
+            String source = o.optString("source", isRemote ? "ytm" : "");
             String title = o.optString("title", "Без названия");
             String artist = o.optString("artist", "");
             String album = o.optString("album", "");
@@ -119,7 +122,7 @@ public class ShardPlaybackService extends Service {
             if (id.isEmpty()) {
                 id = isRemote ? ("yt_" + remoteId) : ("m_" + mediaId);
             }
-            return new TrackItem(id, mediaId, albumId, filePath, remoteId, isRemote, title, artist, album, thumb, duration);
+            return new TrackItem(id, mediaId, albumId, filePath, remoteId, isRemote, source, title, artist, album, thumb, duration);
         }
 
         public JSONObject toJson() {
@@ -131,6 +134,7 @@ public class ShardPlaybackService extends Service {
                 o.put("filePath", filePath);
                 o.put("remoteId", remoteId);
                 o.put("isRemote", isRemote);
+                o.put("source", source);
                 o.put("title", title);
                 o.put("artist", artist);
                 o.put("album", album);
@@ -159,7 +163,7 @@ public class ShardPlaybackService extends Service {
         final List<TrackItem> tracks;
         final int startIndex;
         final boolean autoplay;
-        final int forceShuffle; // -1 = keep, 0 = false, 1 = true
+        final int forceShuffle;
 
         QueuePayload(List<TrackItem> tracks, int startIndex, boolean autoplay, int forceShuffle) {
             this.tracks = tracks;
@@ -246,7 +250,7 @@ public class ShardPlaybackService extends Service {
             snap.put("position", Math.max(0, root.optInt("positionMs", 0)) / 1000.0);
             snap.put("duration", Math.max(0, cur.optInt("duration", 0)));
             snap.put("shuffle", root.optBoolean("shuffle", false));
-            snap.put("repeatMode", root.optInt("repeatMode", REPEAT_ALL));
+            snap.put("repeatMode", root.optInt("repeatMode", REPEAT_OFF));
             snap.put("currentIndex", idx);
             snap.put("queueLength", qArr.length());
             snap.put("track", cur);
@@ -282,11 +286,12 @@ public class ShardPlaybackService extends Service {
     private final List<TrackItem> queue = new ArrayList<>();
     private int currentIndex = -1;
     private boolean shuffleOn = false;
-    private int repeatMode = REPEAT_ALL;
+    private int repeatMode = REPEAT_OFF;
 
     private String currentTitle = "shard";
     private String currentArtist = "";
     private String currentAlbum = "";
+    private String currentSourceTag = "";
     private long currentDurationMs = 0;
     private Bitmap currentArtwork = null;
     private String currentArtworkTrackId = null;
@@ -339,7 +344,7 @@ public class ShardPlaybackService extends Service {
                     lastPersistTimeMs = now;
                     persistStateAsync();
                 }
-                handler.postDelayed(this, 300);
+                handler.postDelayed(this, 250);
             }
         }
     };
@@ -406,12 +411,13 @@ public class ShardPlaybackService extends Service {
             public void onCustomAction(String action, Bundle extras) {
                 if (ACTION_TOGGLE_SHUFFLE.equals(action)) {
                     setShuffleInternal(!shuffleOn);
+                } else if (ACTION_CYCLE_REPEAT.equals(action)) {
+                    cycleRepeatInternal();
                 }
             }
         });
         mediaSession.setActive(true);
 
-        // Восстанавливаем очередь (до и после) и позицию с диска при холодном старте сервиса
         restoreStateFromDisk();
     }
 
@@ -441,6 +447,7 @@ public class ShardPlaybackService extends Service {
                 int idx = intent.getIntExtra("index", -1);
                 if (idx >= 0 && idx < queue.size()) {
                     currentIndex = idx;
+                    rebuildQueueJson();
                     loadCurrentTrack(0, true);
                 }
                 break;
@@ -476,9 +483,7 @@ public class ShardPlaybackService extends Service {
                 setShuffleInternal(!shuffleOn);
                 break;
             case ACTION_CYCLE_REPEAT:
-                repeatMode = (repeatMode == REPEAT_ALL) ? REPEAT_ONE : REPEAT_ALL;
-                persistStateAsync();
-                publishSnapshot(isCurrentlyPlaying());
+                cycleRepeatInternal();
                 break;
             case ACTION_STOP:
                 stopInternal();
@@ -487,7 +492,15 @@ public class ShardPlaybackService extends Service {
         return START_NOT_STICKY;
     }
 
-    // --- ПЕРСИСТЕНТНАЯ ПАМЯТЬ ОЧЕРЕДИ (ДО И ПОСЛЕ) И ПОЗИЦИИ ---
+    private void cycleRepeatInternal() {
+        repeatMode = (repeatMode == REPEAT_OFF) ? REPEAT_ONE : REPEAT_OFF;
+        persistStateAsync();
+        boolean playing = isCurrentlyPlaying();
+        updateSessionAndNotification(playing);
+        publishSnapshot(playing);
+    }
+
+    // --- ПЕРСИСТЕНТНАЯ ПАМЯТЬ ОЧЕРЕДИ И ПОЗИЦИИ ---
 
     private void restoreStateFromDisk() {
         try {
@@ -503,7 +516,7 @@ public class ShardPlaybackService extends Service {
             }
             JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
             shuffleOn = root.optBoolean("shuffle", false);
-            repeatMode = root.optInt("repeatMode", REPEAT_ALL);
+            repeatMode = root.optInt("repeatMode", REPEAT_OFF);
             pendingSeekMs = Math.max(0, root.optInt("positionMs", 0));
 
             originalQueue.clear();
@@ -524,12 +537,8 @@ public class ShardPlaybackService extends Service {
                 }
             }
 
-            if (queue.isEmpty() && !originalQueue.isEmpty()) {
-                queue.addAll(originalQueue);
-            }
-            if (originalQueue.isEmpty() && !queue.isEmpty()) {
-                originalQueue.addAll(queue);
-            }
+            if (queue.isEmpty() && !originalQueue.isEmpty()) queue.addAll(originalQueue);
+            if (originalQueue.isEmpty() && !queue.isEmpty()) originalQueue.addAll(queue);
 
             int savedIdx = root.optInt("currentIndex", -1);
             if (!queue.isEmpty()) {
@@ -539,6 +548,7 @@ public class ShardPlaybackService extends Service {
                     currentTitle = cur.title;
                     currentArtist = cur.artist;
                     currentAlbum = cur.album;
+                    currentSourceTag = cur.source;
                     currentDurationMs = cur.duration > 0 ? cur.duration * 1000L : 0L;
                     loadArtworkForTrackAsync(cur, loadToken);
                 }
@@ -561,16 +571,12 @@ public class ShardPlaybackService extends Service {
 
             JSONArray qArr = new JSONArray();
             int maxSave = Math.min(queue.size(), 600);
-            for (int i = 0; i < maxSave; i++) {
-                qArr.put(queue.get(i).toJson());
-            }
+            for (int i = 0; i < maxSave; i++) qArr.put(queue.get(i).toJson());
             root.put("queue", qArr);
 
             JSONArray origArr = new JSONArray();
             int maxOrig = Math.min(originalQueue.size(), 600);
-            for (int i = 0; i < maxOrig; i++) {
-                origArr.put(originalQueue.get(i).toJson());
-            }
+            for (int i = 0; i < maxOrig; i++) origArr.put(originalQueue.get(i).toJson());
             root.put("originalQueue", origArr);
 
             final byte[] payload = root.toString().getBytes(StandardCharsets.UTF_8);
@@ -600,9 +606,7 @@ public class ShardPlaybackService extends Service {
             JSONObject q = new JSONObject();
             q.put("currentIndex", currentIndex);
             JSONArray arr = new JSONArray();
-            for (TrackItem t : queue) {
-                arr.put(t.toJson());
-            }
+            for (TrackItem t : queue) arr.put(t.toJson());
             q.put("tracks", arr);
             lastQueueJson = q.toString();
         } catch (Throwable ignored) {
@@ -624,13 +628,10 @@ public class ShardPlaybackService extends Service {
         return null;
     }
 
-    // --- ДЕДУПЛИКАЦИЯ И ОЧЕРЕДЬ БЕЗ ПОВТОРОВ ---
-
     private void applyQueueAndPlay(QueuePayload payload) {
         if (payload.forceShuffle == 0) shuffleOn = false;
         else if (payload.forceShuffle == 1) shuffleOn = true;
 
-        // Исключаем дубликаты треков (по ID, remoteId и нормализованной паре artist+title)
         List<TrackItem> deduped = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
         Map<String, Integer> sigToIndex = new HashMap<>();
@@ -668,6 +669,7 @@ public class ShardPlaybackService extends Service {
             currentTitle = "shard";
             currentArtist = "";
             currentAlbum = "";
+            currentSourceTag = "";
             currentDurationMs = 0;
             loadingStream = false;
             rebuildQueueJson();
@@ -784,7 +786,6 @@ public class ShardPlaybackService extends Service {
         if (currentIndex + 1 < queue.size()) {
             currentIndex++;
         } else {
-            // Закончили весь круг очереди: если включён шаффл — перемешиваем новый круг без повтора последнего трека
             if (shuffleOn && queue.size() > 2) {
                 TrackItem lastPlayed = getCurrentTrack();
                 Collections.shuffle(queue);
@@ -830,17 +831,19 @@ public class ShardPlaybackService extends Service {
                     bmp = CoverArtManager.getInstance().loadLocalCoverBitmap(
                             getApplicationContext(), track.mediaId, track.albumId, track.remoteId, 384);
                 } else if (!track.thumb.isEmpty()) {
+                    String hiRes = CoverArtManager.resizeGoogleCoverUrl(track.thumb, 384);
                     bmp = CoverArtManager.getInstance().loadRemoteCoverBitmap(
-                            track.thumb, ShardYtEngine.getInstance().getHttpClient(), 384);
+                            hiRes, ShardYtEngine.getInstance().getHttpClient(), 384);
                 }
             } catch (Throwable ignored) {
             }
-            final Bitmap finalArt = (bmp != null)
-                    ? bmp
+            final Bitmap loadedBmp = bmp;
+            final Bitmap finalArt = (loadedBmp != null)
+                    ? loadedBmp
                     : CoverArtManager.getInstance().getPlaceholderNotificationBitmap();
             handler.post(() -> {
                 if (token != loadToken) {
-                    if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+                    if (loadedBmp != null && !loadedBmp.isRecycled()) loadedBmp.recycle();
                     return;
                 }
                 Bitmap prev = currentArtwork;
@@ -871,6 +874,7 @@ public class ShardPlaybackService extends Service {
         currentTitle = track.title;
         currentArtist = track.artist;
         currentAlbum = track.album;
+        currentSourceTag = track.isRemote ? (track.source.isEmpty() ? "ytm" : track.source) : "";
         currentDurationMs = track.duration > 0 ? track.duration * 1000L : 0L;
         pendingPlay = autoplay;
         pendingSeekMs = Math.max(0, startMs);
@@ -879,7 +883,6 @@ public class ShardPlaybackService extends Service {
         persistStateAsync();
         loadArtworkForTrackAsync(track, token);
 
-        // Локальный файл
         if (track.mediaId > 0 || !track.filePath.isEmpty()) {
             loadingStream = false;
             prepareLocal(track.mediaId, track.filePath, token, autoplay);
@@ -887,7 +890,6 @@ public class ShardPlaybackService extends Service {
             return;
         }
 
-        // Поток с YouTube
         if (!track.remoteId.isEmpty()) {
             loadingStream = true;
             acquireWifiLock();
@@ -915,7 +917,7 @@ public class ShardPlaybackService extends Service {
                         releaseWifiLock();
                         updateSessionAndNotification(false);
                         publishSnapshot(false);
-                        emitError("Поток: " + msg);
+                        emitError(msg);
                     });
                 }
             });
@@ -973,14 +975,16 @@ public class ShardPlaybackService extends Service {
         releasePlayer();
         acquireWifiLock();
         loadingStream = true;
+        ShardYtEngine.StreamCandidate cand = candidates.get(idx);
+
+        // Проксируем через LocalStreamProxy (чанки 512 КБ без YouTube throttle!)
         MediaPlayer mp = new MediaPlayer();
         player = mp;
         try {
             mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
             mp.setAudioAttributes(buildAudioAttrs());
-            Map<String, String> headers = new HashMap<>();
-            headers.put("User-Agent", ShardYtEngine.USER_AGENT);
-            mp.setDataSource(getApplicationContext(), Uri.parse(candidates.get(idx).url), headers);
+            String proxyUrl = LocalStreamProxy.getInstance().registerStream(cand.url, cand.isOpus);
+            mp.setDataSource(proxyUrl);
             attachPlayerListeners(mp, token, candidates, idx, remoteId, autoplay);
             mp.prepareAsync();
         } catch (Exception e) {
@@ -1220,11 +1224,21 @@ public class ShardPlaybackService extends Service {
         if (cb != null) cb.onError(message);
     }
 
+    private String buildNotifSubtitle() {
+        if (loadingStream) {
+            return currentSourceTag.isEmpty() ? "ytm" : currentSourceTag;
+        }
+        if (!currentAlbum.isEmpty() && !currentArtist.isEmpty()) {
+            return currentArtist + " · " + currentAlbum;
+        }
+        return currentArtist;
+    }
+
     private void updateMetadata() {
         if (mediaSession == null) return;
         MediaMetadata.Builder mb = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, loadingStream ? "Загрузка потока..." : currentArtist)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, buildNotifSubtitle())
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
         if (currentAlbum != null && !currentAlbum.isEmpty()) {
             mb.putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum);
@@ -1240,9 +1254,7 @@ public class ShardPlaybackService extends Service {
     }
 
     private void promoteToForegroundSafe(boolean active) {
-        int shuffleIcon = shuffleOn ? R.drawable.ic_notif_shuffle : R.drawable.ic_notif_order;
-        String shuffleLabel = shuffleOn ? "Вперемешку" : "По очереди";
-        Notification notif = buildNotification(active, shuffleIcon, shuffleLabel);
+        Notification notif = buildNotification(active);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -1266,20 +1278,26 @@ public class ShardPlaybackService extends Service {
         int shuffleIcon = shuffleOn ? R.drawable.ic_notif_shuffle : R.drawable.ic_notif_order;
         String shuffleLabel = shuffleOn ? "Вперемешку" : "По очереди";
 
+        int repeatIcon = (repeatMode == REPEAT_ONE) ? R.drawable.ic_notif_repeat_on : R.drawable.ic_notif_repeat_off;
+        String repeatLabel = (repeatMode == REPEAT_ONE) ? "По кругу" : "Нет";
+
         int pbState = loadingStream
                 ? PlaybackState.STATE_BUFFERING
                 : (playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED);
 
+        // В Android 13/14 MediaStyle: 1-я кастомная кнопка (слева) — Shuffle, 2-я кастомная кнопка (справа от кнопок) — По кругу / Нет
         PlaybackState state = new PlaybackState.Builder()
                 .setActions(actions)
                 .setState(pbState, pos, playing ? 1.0f : 0.0f)
                 .addCustomAction(new PlaybackState.CustomAction.Builder(
                         ACTION_TOGGLE_SHUFFLE, shuffleLabel, shuffleIcon).build())
+                .addCustomAction(new PlaybackState.CustomAction.Builder(
+                        ACTION_CYCLE_REPEAT, repeatLabel, repeatIcon).build())
                 .build();
         mediaSession.setPlaybackState(state);
 
         boolean active = playing || loadingStream;
-        Notification notif = buildNotification(active, shuffleIcon, shuffleLabel);
+        Notification notif = buildNotification(active);
         if (active) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1314,12 +1332,20 @@ public class ShardPlaybackService extends Service {
         return PendingIntent.getService(this, reqCode, i, flags);
     }
 
-    private Notification buildNotification(boolean playing, int shuffleIcon, String shuffleLabel) {
+    private Notification buildNotification(boolean playing) {
+        int shuffleIcon = shuffleOn ? R.drawable.ic_notif_shuffle : R.drawable.ic_notif_order;
+        String shuffleLabel = shuffleOn ? "Вперемешку" : "По очереди";
+        int repeatIcon = (repeatMode == REPEAT_ONE) ? R.drawable.ic_notif_repeat_on : R.drawable.ic_notif_repeat_off;
+        String repeatLabel = (repeatMode == REPEAT_ONE) ? "По кругу" : "Нет";
+
         Intent openApp = new Intent(this, MainActivity.class)
                 .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent contentPi = PendingIntent.getActivity(this, 0, openApp,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        Notification.Action shuffleAct = new Notification.Action.Builder(
+                Icon.createWithResource(this, shuffleIcon),
+                shuffleLabel, serviceIntent(ACTION_TOGGLE_SHUFFLE, 4)).build();
         Notification.Action prevAct = new Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.ic_media_previous),
                 "Назад", serviceIntent(ACTION_PREV, 1)).build();
@@ -1329,29 +1355,27 @@ public class ShardPlaybackService extends Service {
         Notification.Action nextAct = new Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.ic_media_next),
                 "Вперёд", serviceIntent(ACTION_NEXT, 3)).build();
-        Notification.Action shuffleAct = new Notification.Action.Builder(
-                Icon.createWithResource(this, shuffleIcon),
-                shuffleLabel, serviceIntent(ACTION_TOGGLE_SHUFFLE, 4)).build();
+        Notification.Action repeatAct = new Notification.Action.Builder(
+                Icon.createWithResource(this, repeatIcon),
+                repeatLabel, serviceIntent(ACTION_CYCLE_REPEAT, 5)).build();
 
         Notification.MediaStyle style = new Notification.MediaStyle()
                 .setMediaSession(mediaSession.getSessionToken())
-                .setShowActionsInCompactView(0, 1, 2);
-
-        String sub = loadingStream ? "Загрузка потока..."
-                : (!currentAlbum.isEmpty() ? (currentArtist + " · " + currentAlbum) : currentArtist);
+                .setShowActionsInCompactView(1, 2, 3);
 
         Notification.Builder nb = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notif_shard)
                 .setContentTitle(currentTitle)
-                .setContentText(sub)
+                .setContentText(buildNotifSubtitle())
                 .setContentIntent(contentPi)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOnlyAlertOnce(true)
                 .setOngoing(playing)
+                .addAction(shuffleAct)
                 .addAction(prevAct)
                 .addAction(playAct)
                 .addAction(nextAct)
-                .addAction(shuffleAct)
+                .addAction(repeatAct)
                 .setStyle(style);
 
         Bitmap art = (currentArtwork != null && !currentArtwork.isRecycled())
