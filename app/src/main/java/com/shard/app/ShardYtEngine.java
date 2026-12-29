@@ -697,7 +697,7 @@ public final class ShardYtEngine {
         if (info.getRelatedItems() != null) allItems.addAll(info.getRelatedItems());
         Page page = info.getNextPage();
         int extraPages = 0;
-        while (page != null && extraPages < 6) {
+        while (page != null && extraPages < 20) {
             try {
                 ListExtractor.InfoItemsPage<StreamInfoItem> more =
                         PlaylistInfo.getMoreItems(ServiceList.YouTube, url, page);
@@ -1537,4 +1537,3 @@ public final class ShardYtEngine {
         }
     }
 }
-

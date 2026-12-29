@@ -23,6 +23,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -64,6 +65,7 @@ public class ShardDownloadService extends Service {
 
     private static volatile Listener listener;
     private static final Object LOCK = new Object();
+    private static final ConcurrentLinkedQueue<String> pendingBatches = new ConcurrentLinkedQueue<>();
     private static final Deque<QueueItem> queue = new ArrayDeque<>();
     private static final Set<String> queuedIds = new HashSet<>();
     private static volatile QueueItem activeItem = null;
@@ -85,6 +87,12 @@ public class ShardDownloadService extends Service {
 
     public static void setListener(Listener l) {
         listener = l;
+    }
+
+    public static void addPendingBatch(String itemsJson) {
+        if (itemsJson != null && !itemsJson.isEmpty()) {
+            pendingBatches.add(itemsJson);
+        }
     }
 
     public static int getCompletedSeq() {
@@ -186,7 +194,14 @@ public class ShardDownloadService extends Service {
 
         if (ACTION_ENQUEUE.equals(action)) {
             startForegroundSafe();
-            enqueueFromJson(intent.getStringExtra("items"));
+            String direct = intent.getStringExtra("items");
+            if (direct != null && !direct.isEmpty()) {
+                enqueueFromJson(direct);
+            }
+            String batch;
+            while ((batch = pendingBatches.poll()) != null) {
+                enqueueFromJson(batch);
+            }
             ensureWorkerRunning();
         } else if (ACTION_TOGGLE_PAUSE.equals(action)) {
             boolean resume = false;
@@ -215,6 +230,7 @@ public class ShardDownloadService extends Service {
             notifyState();
         } else if (ACTION_CANCEL.equals(action)) {
             gen.incrementAndGet();
+            pendingBatches.clear();
             abortActiveHttp();
             boolean stillRunning;
             synchronized (LOCK) {
@@ -323,7 +339,7 @@ public class ShardDownloadService extends Service {
                 updateNotification(true);
                 notifyState();
 
-                long nextDelayMs = 900L;
+                long nextDelayMs = 1100L;
                 try {
                     JSONObject trackJson = ShardYtEngine.getInstance().downloadAndPublish(
                             getApplicationContext(),
@@ -375,7 +391,7 @@ public class ShardDownloadService extends Service {
                             nextDelayMs = 0L;
                         } else if (item.attempts + 1 < MAX_ATTEMPTS) {
                             item.attempts++;
-                            queue.addLast(item);
+                            queue.addFirst(item);
                             nextDelayMs = item.attempts == 1 ? 2500L : 4500L;
                         } else {
                             queuedIds.remove(item.remoteId);

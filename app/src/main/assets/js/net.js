@@ -7,6 +7,7 @@
   const searchCache = new Map();
   const albumCache = new Map();
   const artistCache = new Map();
+  let albumEnqueueChain = Promise.resolve();
 
   let dlSnap = {
     isVisible: false,
@@ -255,9 +256,13 @@
       return batch.length;
     },
 
-    async enqueueAlbumById(playlistId, fallbackTitle = '', fallbackArtist = '', source = 'ytm') {
-      const alb = await this.fetchAlbum(playlistId, fallbackTitle, fallbackArtist, source);
-      return this.enqueueTracks(alb.tracks);
+    enqueueAlbumById(playlistId, fallbackTitle = '', fallbackArtist = '', source = 'ytm') {
+      const task = albumEnqueueChain.then(async () => {
+        const alb = await this.fetchAlbum(playlistId, fallbackTitle, fallbackArtist, source);
+        return this.enqueueTracks(alb.tracks);
+      });
+      albumEnqueueChain = task.catch(() => {});
+      return task;
     },
 
     async enqueueAlbumsBatch(albums) {
@@ -277,4 +282,3 @@
 
   Shard.Net = Net;
 })(window);
-

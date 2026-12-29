@@ -316,7 +316,7 @@ public class MainActivity extends Activity {
             selectionArgs = new String[]{"%/music/shard/%"};
         }
 
-        String sortOrder = MediaStore.Audio.Media.DATE_ADDED + " DESC";
+        String sortOrder = MediaStore.Audio.Media.DATE_ADDED + " DESC, " + MediaStore.Audio.Media._ID + " DESC";
         try (Cursor cursor = resolver.query(
                 uri, projList.toArray(new String[0]), selection, selectionArgs, sortOrder
         )) {
@@ -592,9 +592,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void enqueueDownloads(String itemsJson) {
+            ShardDownloadService.addPendingBatch(itemsJson != null ? itemsJson : "[]");
             Intent i = new Intent(MainActivity.this, ShardDownloadService.class)
-                    .setAction(ShardDownloadService.ACTION_ENQUEUE)
-                    .putExtra("items", itemsJson != null ? itemsJson : "[]");
+                    .setAction(ShardDownloadService.ACTION_ENQUEUE);
             startServiceSafe(i, true);
         }
 
@@ -720,4 +720,3 @@ public class MainActivity extends Activity {
         }
     }
 }
-

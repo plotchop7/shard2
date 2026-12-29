@@ -10,8 +10,8 @@ android {
         applicationId "com.shard.app"
         minSdk 26
         targetSdk 34
-        versionCode 230
-        versionName "23"
+        versionCode 240
+        versionName "24"
     }
 
     signingConfigs {
@@ -48,4 +48,3 @@ dependencies {
     implementation 'com.github.teamnewpipe:NewPipeExtractor:v0.27.2'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 }
-

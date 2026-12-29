@@ -6,7 +6,7 @@
     ['added', 'По дате'],
     ['title', 'Название'],
     ['artist', 'Исполнитель'],
-    ['albums', 'Альбомы (А → Я)'],
+    ['albums', 'Альбомы'],
     ['dur', 'Длительность'],
     ['size', 'Размер'],
     ['random', 'Вперемешку']
@@ -52,6 +52,9 @@
     searchReqId: 0,
     remoteView: null,
     lastDlRenderSig: '',
+    lastDlSheetSig: '',
+    preSearchScroll: 0,
+    blockViewClickUntil: 0,
     sheetOpen: false,
     queueOpen: false,
     lyricsOpen: false,
@@ -142,7 +145,7 @@
   }
 
   function searchPlaceholderFor(source) {
-    if (source === 'local') return 'Поиск...';
+    if (source === 'local' || ui.searchTab === 'tracks') return 'Поиск...';
     return `${SEARCH_TAB_LABELS[ui.searchTab] || 'Поиск'}...`;
   }
 
@@ -212,8 +215,6 @@
     dom.miniCover = $('mini-cover');
     dom.miniTitle = $('mini-title');
     dom.miniSub = $('mini-sub');
-    dom.btnMiniPlay = $('btn-mini-play');
-    dom.iconMiniPlay = $('icon-mini-play');
 
     dom.backdrop = $('sheet-backdrop');
     dom.playerSheet = $('player-sheet');
@@ -351,13 +352,14 @@
       }, 240);
     }
 
-    dom.dlBar.classList.remove('is-elevated-player', 'is-elevated-tall');
-    if (!ui.dlSheetOpen) {
-      if (ui.queueOpen || ui.lyricsOpen) {
-        dom.dlBar.classList.add('is-elevated-tall');
-      } else if (ui.sheetOpen) {
-        dom.dlBar.classList.add('is-elevated-player');
-      }
+    dom.dlBar.classList.remove('is-elevated-player', 'is-elevated-tall', 'is-covered');
+    if (ui.queueOpen || ui.lyricsOpen) {
+      dom.dlBar.classList.add('is-elevated-tall');
+    } else if (ui.sheetOpen) {
+      dom.dlBar.classList.add('is-elevated-player');
+    }
+    if (ui.dlSheetOpen) {
+      dom.dlBar.classList.add('is-covered');
     }
   }
 
@@ -433,11 +435,14 @@
   }
 
   function openDlSheet() {
+    if (ui.dlSheetOpen) return;
     ui.dlSheetOpen = true;
+    ui.lastDlSheetSig = '';
     Shard.Bridge.haptic(1);
     renderDlSheet();
     dom.dlSheet.style.transform = '';
     dom.dlSheet.classList.remove('is-dragging');
+    void dom.dlSheet.offsetHeight;
     dom.dlSheet.classList.add('is-open');
     dom.dlSheet.setAttribute('aria-hidden', 'false');
     syncSheetLayers();
@@ -446,6 +451,7 @@
   function closeDlSheet(withHaptic = true) {
     if (!ui.dlSheetOpen) return;
     ui.dlSheetOpen = false;
+    ui.lastDlSheetSig = '';
     if (withHaptic) Shard.Bridge.haptic(1);
     dom.dlSheet.style.transform = '';
     dom.dlSheet.classList.remove('is-dragging', 'is-open');
@@ -668,11 +674,31 @@
       : '<rect x="6" y="5" width="4" height="14" rx="1.2"></rect><rect x="14" y="5" width="4" height="14" rx="1.2"></rect>';
 
     if (!snap.items || !snap.items.length) {
-      dom.dlSheetList.innerHTML = snap.note
-        ? `<div class="empty-note">${escapeHtml(snap.note)}</div>`
-        : '';
+      const emptySig = `empty:${snap.note || ''}`;
+      if (ui.lastDlSheetSig !== emptySig) {
+        ui.lastDlSheetSig = emptySig;
+        dom.dlSheetList.innerHTML = snap.note
+          ? `<div class="empty-note">${escapeHtml(snap.note)}</div>`
+          : '';
+      }
       return;
     }
+
+    const listSig = snap.items.map((it) => `${it.remoteId}:${it.state}`).join('|');
+    if (listSig === ui.lastDlSheetSig && dom.dlSheetList.children.length === snap.items.length) {
+      snap.items.forEach((it, i) => {
+        if (it.state !== 'active') return;
+        const row = dom.dlSheetList.children[i];
+        if (!row) return;
+        const pct = Math.max(0, Math.min(100, Number(it.progress) || 0));
+        const fill = row.querySelector('.dl-item-bar-fill');
+        const pctEl = row.querySelector('.dl-item-pct');
+        if (fill) fill.style.width = `${pct}%`;
+        if (pctEl) pctEl.textContent = `${pct}%`;
+      });
+      return;
+    }
+    ui.lastDlSheetSig = listSig;
 
     dom.dlSheetList.innerHTML = snap.items.map((it) => {
       const cover = Shard.Bridge.coverUrlForThumb(it.thumb);
@@ -736,7 +762,6 @@
     }
 
     const playSvg = playIconPaths(snap.isPlaying, snap.isLoading);
-    dom.iconMiniPlay.innerHTML = playSvg;
     dom.iconSheetPlay.innerHTML = playSvg;
 
     dom.btnShuffle.classList.toggle('is-on', Boolean(st.playback.shuffle));
@@ -1241,9 +1266,8 @@
     if (source === 'local') {
       return `<div id="local-search-body">${buildLocalSearchBodyHtml(st)}</div>`;
     }
-    const tabName = SEARCH_TAB_LABELS[ui.searchTab] || 'Треки';
     if (ui.searchLoading) {
-      return `<div class="empty-note">${escapeHtml(tabName)}...</div>`;
+      return `<div class="empty-note">...</div>`;
     }
     if (ui.searchError && ui.searchResults.length === 0) {
       return `<div class="empty-note">${escapeHtml(ui.searchError)}</div>`;
@@ -1296,7 +1320,7 @@
       return `${itemsHtml}${inlineErr}${moreBtn}`;
     }
     if (ui.searchQuery && ui.searchMode) {
-      return `<div class="empty-note">Ничего не найдено · ${escapeHtml(tabName)}</div>`;
+      return `<div class="empty-note">Ничего не найдено</div>`;
     }
     return '';
   }
@@ -1675,13 +1699,14 @@
   // --- СВАЙП-ЖЕСТЫ ---
   function bindGestures() {
     // 1. Свёрнутый мини-проигрыватель: одиночный тап -> пауза/плей (+1 вибрация), свайп вверх -> 30%-панель, влево/вправо -> трек
-    let mStartX = 0, mStartY = 0, mAxis = null, mTracking = false;
+    let mStartX = 0, mStartY = 0, mStartTime = 0, mAxis = null, mTracking = false;
     dom.miniPlayer.addEventListener('pointerdown', (e) => {
       if (e.target.closest('button')) return;
       mTracking = true;
       mAxis = null;
       mStartX = e.clientX;
       mStartY = e.clientY;
+      mStartTime = Date.now();
       dom.miniInner.classList.add('is-dragging');
       try { dom.miniPlayer.setPointerCapture(e.pointerId); } catch (_) {}
     });
@@ -1690,7 +1715,7 @@
       if (!mTracking) return;
       const dx = e.clientX - mStartX;
       const dy = e.clientY - mStartY;
-      if (!mAxis && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
+      if (!mAxis && (Math.abs(dx) > 18 || Math.abs(dy) > 18)) {
         mAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
       }
       if (mAxis === 'x') {
@@ -1707,12 +1732,13 @@
       if (cancelled) return;
       const dx = e.clientX - mStartX;
       const dy = e.clientY - mStartY;
-      if (mAxis === 'x') {
-        if (dx < -40) Shard.Audio.next();
-        else if (dx > 40) Shard.Audio.prev();
-      } else if (mAxis === 'y') {
-        if (dy < -22) openPlayerSheet();
-      } else {
+      const dt = Math.max(1, Date.now() - mStartTime);
+      if (mAxis === 'x' && Math.abs(dx) > 38) {
+        if (dx < 0) Shard.Audio.next();
+        else Shard.Audio.prev();
+      } else if (mAxis === 'y' && dy < -24) {
+        openPlayerSheet();
+      } else if (Math.hypot(dx, dy) < 34 || (!mAxis && dt < 400)) {
         // Одиночный тап по свёрнутой плашке -> пауза / воспроизведение / остановка загрузки
         Shard.Audio.togglePlay();
       }
@@ -1897,9 +1923,10 @@
     bindSheetDismiss(dom.dlSheetHead, dom.dlSheetList, dom.dlSheet, () => closeDlSheet(true));
 
     // 5. Плашка загрузки: тап или свайп вверх -> раскрыть 30%-шторку загрузок
-    let dlStartY = 0, dlTracking = false;
+    let dlStartX = 0, dlStartY = 0, dlTracking = false;
     dom.dlBar.addEventListener('pointerdown', (e) => {
       dlTracking = true;
+      dlStartX = e.clientX;
       dlStartY = e.clientY;
       try { dom.dlBar.setPointerCapture(e.pointerId); } catch (_) {}
     });
@@ -1907,14 +1934,15 @@
       if (!dlTracking) return;
       dlTracking = false;
       if (cancelled) return;
+      const dx = e.clientX - dlStartX;
       const dy = e.clientY - dlStartY;
-      if (dy <= 16) openDlSheet();
+      if (dy <= 28 && Math.abs(dx) < 40) openDlSheet();
     };
     dom.dlBar.addEventListener('pointerup', (e) => endDlBar(e, false));
     dom.dlBar.addEventListener('pointercancel', (e) => endDlBar(e, true));
 
     // 6. Горизонтальный свайп в онлайн-поиске: Треки <-> Альбомы <-> Авторы
-    let swStartX = 0, swStartY = 0, swActive = false, swLocked = false, swLastDx = 0;
+    let swStartX = 0, swStartY = 0, swStartTime = 0, swActive = false, swLocked = false, swLastDx = 0;
     dom.view.addEventListener('touchstart', (e) => {
       swActive = false;
       swLocked = false;
@@ -1926,6 +1954,7 @@
       if (e.target.closest('input') || e.target.closest('.search-row')) return;
       swStartX = e.touches[0].clientX;
       swStartY = e.touches[0].clientY;
+      swStartTime = Date.now();
       swActive = true;
     }, { passive: true });
 
@@ -1933,12 +1962,20 @@
       if (!swActive || e.touches.length !== 1) return;
       const dx = e.touches[0].clientX - swStartX;
       const dy = e.touches[0].clientY - swStartY;
+      const idx = SEARCH_TABS.indexOf(ui.searchTab);
+      const canGoPrev = idx > 0;
+      const canGoNext = idx < SEARCH_TABS.length - 1;
+
       if (!swLocked) {
-        if (Math.abs(dy) > 16 && Math.abs(dy) >= Math.abs(dx)) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
           swActive = false;
           return;
         }
-        if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          if ((dx > 0 && !canGoPrev) || (dx < 0 && !canGoNext)) {
+            swActive = false;
+            return;
+          }
           swLocked = true;
           const body = $('search-body');
           if (body) body.classList.add('is-swiping');
@@ -1946,21 +1983,25 @@
           return;
         }
       }
-      swLastDx = dx;
+
+      e.preventDefault();
+      let clampedDx = dx;
+      if (!canGoPrev && clampedDx > 0) clampedDx = 0;
+      if (!canGoNext && clampedDx < 0) clampedDx = 0;
+      swLastDx = clampedDx;
+
       const body = $('search-body');
       if (body) {
-        const idx = SEARCH_TABS.indexOf(ui.searchTab);
-        const blockedEdge = (idx === 0 && dx > 0) || (idx === SEARCH_TABS.length - 1 && dx < 0);
-        const mult = blockedEdge ? 0.16 : 0.45;
-        const clamped = Math.max(-68, Math.min(68, dx * mult));
-        body.style.transform = `translate3d(${clamped}px, 0, 0)`;
+        const offset = Math.max(-88, Math.min(88, clampedDx * 0.55));
+        body.style.transform = `translate3d(${offset}px, 0, 0)`;
       }
-    }, { passive: true });
+    }, { passive: false });
 
     const endSearchSwipe = (cancelled) => {
       if (!swActive) return;
       const wasLocked = swLocked;
       const dx = swLastDx;
+      const dt = Math.max(1, Date.now() - swStartTime);
       swActive = false;
       swLocked = false;
       swLastDx = 0;
@@ -1969,9 +2010,13 @@
         body.classList.remove('is-swiping');
         body.style.transform = '';
       }
+      if (wasLocked) {
+        ui.blockViewClickUntil = Date.now() + 260;
+      }
       if (cancelled || !wasLocked) return;
-      if (dx < -46) switchSearchTabByDelta(1);
-      else if (dx > 46) switchSearchTabByDelta(-1);
+      const fastSwipe = Math.abs(dx) > 22 && (Math.abs(dx) / dt) > 0.35;
+      if (dx < -42 || (fastSwipe && dx < 0)) switchSearchTabByDelta(1);
+      else if (dx > 42 || (fastSwipe && dx > 0)) switchSearchTabByDelta(-1);
     };
     dom.view.addEventListener('touchend', () => endSearchSwipe(false), { passive: true });
     dom.view.addEventListener('touchcancel', () => endSearchSwipe(true), { passive: true });
@@ -2019,6 +2064,7 @@
       }
       ui.searchOpen = false;
       renderView('back');
+      dom.view.scrollTop = ui.preSearchScroll || 0;
       return true;
     }
     if (ui.openLocalAlbum) {
@@ -2049,7 +2095,7 @@
 
   // --- СОБЫТИЯ ---
   function bindEvents() {
-    // Надпись shard: тап -> тихое обновление базы; удержание 3с -> полная инверсия всего кроме обложек
+    // Надпись shard: тап -> тихое обновление базы; короткое удержание -> полная инверсия всего кроме обложек
     let brandHoldTimer = null;
     let brandHoldFired = false;
     let brandSx = 0, brandSy = 0;
@@ -2066,6 +2112,7 @@
       brandHoldFired = false;
       brandSx = e.clientX;
       brandSy = e.clientY;
+      try { dom.brandRefresh.setPointerCapture(e.pointerId); } catch (_) {}
       brandHoldTimer = setTimeout(() => {
         brandHoldTimer = null;
         brandHoldFired = true;
@@ -2073,15 +2120,14 @@
         document.documentElement.classList.toggle('is-inverted', ui.inverted);
         Shard.Bridge.setSystemBarsInverted(ui.inverted);
         Shard.Bridge.haptic(2);
-      }, 3000);
+      }, 900);
     });
     dom.brandRefresh.addEventListener('pointermove', (e) => {
       if (!brandHoldTimer) return;
-      if (Math.hypot(e.clientX - brandSx, e.clientY - brandSy) > 14) clearBrandHold();
+      if (Math.hypot(e.clientX - brandSx, e.clientY - brandSy) > 36) clearBrandHold();
     });
     dom.brandRefresh.addEventListener('pointerup', clearBrandHold);
     dom.brandRefresh.addEventListener('pointercancel', clearBrandHold);
-    dom.brandRefresh.addEventListener('pointerleave', clearBrandHold);
 
     dom.brandRefresh.addEventListener('click', () => {
       if (brandHoldFired) {
@@ -2091,16 +2137,10 @@
       refreshLibrary(true);
     });
 
-    // Кнопка лупы в шапке: если запросов ещё не было -> встроенная строка между shard и лупой; повторно -> на главную
+    // Кнопка лупы в шапке: если запросов ещё не было -> встроенная строка между shard и лупой; повторно -> возврат туда, где был
     dom.btnSearch.addEventListener('click', () => {
       if (ui.inlineSearchOpen) {
-        const wasHome = !ui.searchOpen && !ui.openPlaylist && !ui.openLocalAlbum;
         closeInlineSearch(true);
-        ui.searchOpen = false;
-        ui.openPlaylist = null;
-        ui.openLocalAlbum = null;
-        ui.sortMenuOpen = false;
-        if (!wasHome) renderView('back');
         return;
       }
       if (ui.searchOpen) {
@@ -2110,15 +2150,15 @@
           inp.blur();
         }
         ui.searchOpen = false;
-        ui.openPlaylist = null;
-        ui.openLocalAlbum = null;
         renderView('back');
+        dom.view.scrollTop = ui.preSearchScroll || 0;
         return;
       }
       if (!hasExistingSearch()) {
         openInlineSearch();
         return;
       }
+      ui.preSearchScroll = dom.view ? dom.view.scrollTop : 0;
       ui.searchOpen = true;
       ui.sortMenuOpen = false;
       renderView('fwd');
@@ -2138,10 +2178,9 @@
       ui.searchQuery = q;
       parkCursorAtEnd(dom.inputTopbarSearch);
       dom.inputTopbarSearch.blur();
+      ui.preSearchScroll = dom.view ? dom.view.scrollTop : 0;
       ui.inlineSearchOpen = false;
       ui.searchOpen = true;
-      ui.openPlaylist = null;
-      ui.openLocalAlbum = null;
       ui.sortMenuOpen = false;
       renderView('fwd');
       runSearch(false);
@@ -2167,7 +2206,6 @@
       closeDlSheet(false);
     });
 
-    dom.btnMiniPlay.addEventListener('click', (e) => { e.stopPropagation(); Shard.Audio.togglePlay(); });
     dom.btnSheetPlay.addEventListener('click', (e) => { e.stopPropagation(); Shard.Audio.togglePlay(); });
     dom.btnSheetPrev.addEventListener('click', (e) => { e.stopPropagation(); Shard.Audio.prev(); });
     dom.btnSheetNext.addEventListener('click', (e) => { e.stopPropagation(); Shard.Audio.next(); });
@@ -2264,16 +2302,17 @@
       }
     });
 
-    const playOrOpenSheet = (tracks, idx, st) => {
+    const playOrOpenSheet = (tracks, idx, st, opts = {}) => {
       const target = tracks[idx];
       if (target && isTrackCurrentlyPlaying(target, st)) {
         openPlayerSheet();
         return;
       }
-      Shard.Audio.setQueueAndPlay(tracks, idx, { autoplay: true });
+      Shard.Audio.setQueueAndPlay(tracks, idx, { autoplay: true, ...opts });
     };
 
     dom.view.addEventListener('click', async (e) => {
+      if (Date.now() < ui.blockViewClickUntil) return;
       if (e.target.closest('#btn-search-act')) {
         const btn = $('btn-search-act');
         const inp = $('input-search');
@@ -2433,12 +2472,12 @@
         playOrOpenSheet(tracksOnly, startIdx, st);
       } else if (action === 'play-remote-album') {
         const tracks = ui.remoteView?.data?.tracks || [];
-        playOrOpenSheet(tracks, Number(el.dataset.idx) || 0, st);
+        playOrOpenSheet(tracks, Number(el.dataset.idx) || 0, st, { forceShuffle: false });
       } else if (action === 'play-remote-album-all') {
         const tracks = ui.remoteView?.data?.tracks || [];
         if (tracks.length) {
           Shard.Bridge.haptic(1);
-          Shard.Audio.setQueueAndPlay(tracks, playAllStartIndex(st), { autoplay: true });
+          Shard.Audio.setQueueAndPlay(tracks, 0, { autoplay: true, forceShuffle: false });
         }
       } else if (action === 'play-remote-artist') {
         const tracks = ui.remoteView?.data?.tracks || [];
