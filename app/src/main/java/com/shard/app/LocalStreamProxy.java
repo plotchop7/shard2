@@ -63,7 +63,7 @@ public final class LocalStreamProxy {
     private final Map<String, Entry> entries = Collections.synchronizedMap(
             new LinkedHashMap<String, Entry>(32, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, LocalStreamProxy.Entry> eldest) {
                     return size() > 24;
                 }
             }
