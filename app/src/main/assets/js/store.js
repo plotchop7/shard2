@@ -13,7 +13,8 @@
       localStorage.setItem(PREFS_KEY, JSON.stringify({
         shuffle: state.playback.shuffle,
         searchSource: state.settings.searchSource,
-        playlistSort: state.settings.playlistSort
+        playlistSort: state.settings.playlistSort,
+        playlistSortRev: state.settings.playlistSortRev
       }));
     } catch (_) {}
   }
@@ -27,13 +28,35 @@
   const saved = loadJson(PREFS_KEY, {});
   const dlMap = loadJson(DL_MAP_KEY, {});
   const validSources = ['ytm', 'yt', 'local'];
+  const validSorts = ['added', 'title', 'artist', 'albums', 'dur', 'size', 'random'];
+
+  function normalizeSavedSort(rawSort, rawRev) {
+    if (validSorts.includes(rawSort)) {
+      return { sort: rawSort, rev: Boolean(rawRev) };
+    }
+    switch (rawSort) {
+      case 'added_asc': return { sort: 'added', rev: true };
+      case 'title_asc': return { sort: 'title', rev: false };
+      case 'title_desc': return { sort: 'title', rev: true };
+      case 'artist_asc': return { sort: 'artist', rev: false };
+      case 'artist_desc': return { sort: 'artist', rev: true };
+      case 'dur_asc': return { sort: 'dur', rev: false };
+      case 'dur_desc': return { sort: 'dur', rev: true };
+      case 'size_desc': return { sort: 'size', rev: false };
+      case 'random': return { sort: 'random', rev: false };
+      case 'added_desc':
+      default: return { sort: 'added', rev: Boolean(rawRev) };
+    }
+  }
+  const initSort = normalizeSavedSort(saved.playlistSort, saved.playlistSortRev);
 
   let lastLibSig = '';
 
   const state = {
     settings: {
       searchSource: validSources.includes(saved.searchSource) ? saved.searchSource : 'ytm',
-      playlistSort: saved.playlistSort || 'added_desc'
+      playlistSort: initSort.sort,
+      playlistSortRev: initSort.rev
     },
     tracks: {},
     remoteTracks: {},
@@ -301,3 +324,4 @@
 
   Shard.Store = Store;
 })(window);
+

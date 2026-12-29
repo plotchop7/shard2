@@ -45,6 +45,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,6 +69,7 @@ public class ShardPlaybackService extends Service {
     public static final String ACTION_TOGGLE_SHUFFLE = "com.shard.app.TOGGLE_SHUFFLE";
     public static final String ACTION_CYCLE_REPEAT = "com.shard.app.CYCLE_REPEAT";
     public static final String ACTION_STOP = "com.shard.app.STOP";
+    public static final String ACTION_CANCEL_LOAD = "com.shard.app.CANCEL_LOAD";
 
     // repeatMode: 0 = нет (обычная очередь), 1 = по кругу (текущий трек)
     public static final int REPEAT_OFF = 0;
@@ -281,6 +283,8 @@ public class ShardPlaybackService extends Service {
     private int pendingSeekMs = 0;
     private volatile int loadToken = 0;
     private long lastPersistTimeMs = 0L;
+    private int prematureRetryCount = 0;
+    private Runnable prepareWatchdog = null;
 
     private final List<TrackItem> originalQueue = new ArrayList<>();
     private final List<TrackItem> queue = new ArrayList<>();
@@ -419,6 +423,9 @@ public class ShardPlaybackService extends Service {
         mediaSession.setActive(true);
 
         restoreStateFromDisk();
+        resolveExecutor.execute(() -> {
+            try { ShardYtEngine.getInstance().ensureInit(); } catch (Throwable ignored) {}
+        });
     }
 
     @Override
@@ -453,12 +460,19 @@ public class ShardPlaybackService extends Service {
                 break;
             }
             case ACTION_TOGGLE:
-                if (isCurrentlyPlaying()) {
+                if (loadingStream) {
+                    pausedByTransientFocus = false;
+                    cancelLoadingInternal();
+                } else if (isCurrentlyPlaying()) {
                     pausedByTransientFocus = false;
                     pauseInternal();
                 } else {
                     playInternal();
                 }
+                break;
+            case ACTION_CANCEL_LOAD:
+                pausedByTransientFocus = false;
+                cancelLoadingInternal();
                 break;
             case ACTION_PLAY:
                 playInternal();
@@ -548,7 +562,7 @@ public class ShardPlaybackService extends Service {
                     currentTitle = cur.title;
                     currentArtist = cur.artist;
                     currentAlbum = cur.album;
-                    currentSourceTag = cur.source;
+                    currentSourceTag = cur.isRemote ? (cur.source.isEmpty() ? "ytm" : cur.source) : "";
                     currentDurationMs = cur.duration > 0 ? cur.duration * 1000L : 0L;
                     loadArtworkForTrackAsync(cur, loadToken);
                 }
@@ -680,9 +694,10 @@ public class ShardPlaybackService extends Service {
         }
 
         if (shuffleOn) {
+            Random rng = new Random(System.nanoTime());
             if (payload.startIndex < 0 || mappedStartIndex < 0) {
                 queue.addAll(originalQueue);
-                Collections.shuffle(queue);
+                Collections.shuffle(queue, rng);
                 currentIndex = 0;
             } else {
                 int safeIdx = Math.max(0, Math.min(mappedStartIndex, originalQueue.size() - 1));
@@ -691,7 +706,7 @@ public class ShardPlaybackService extends Service {
                 for (int i = 0; i < originalQueue.size(); i++) {
                     if (i != safeIdx) rest.add(originalQueue.get(i));
                 }
-                Collections.shuffle(rest);
+                shuffleDistinct(rest, rng);
                 queue.add(chosen);
                 queue.addAll(rest);
                 currentIndex = 0;
@@ -706,6 +721,27 @@ public class ShardPlaybackService extends Service {
         loadCurrentTrack(0, payload.autoplay);
     }
 
+    private static void shuffleDistinct(List<TrackItem> list, Random rng) {
+        if (list == null || list.size() < 2) return;
+        if (list.size() == 2) {
+            Collections.swap(list, 0, 1);
+            return;
+        }
+        List<String> before = new ArrayList<>(list.size());
+        for (TrackItem t : list) before.add(t.id);
+        for (int tries = 0; tries < 3; tries++) {
+            Collections.shuffle(list, rng);
+            boolean same = true;
+            for (int i = 0; i < list.size(); i++) {
+                if (!before.get(i).equals(list.get(i).id)) {
+                    same = false;
+                    break;
+                }
+            }
+            if (!same) break;
+        }
+    }
+
     private void setShuffleInternal(boolean enabled) {
         if (shuffleOn == enabled) {
             updateSessionAndNotification(isCurrentlyPlaying());
@@ -713,7 +749,10 @@ public class ShardPlaybackService extends Service {
             return;
         }
         shuffleOn = enabled;
-        if (queue.size() > 1) {
+        if (originalQueue.isEmpty() && !queue.isEmpty()) {
+            originalQueue.addAll(queue);
+        }
+        if (queue.size() > 1 || originalQueue.size() > 1) {
             TrackItem cur = getCurrentTrack();
             queue.clear();
             if (shuffleOn) {
@@ -721,7 +760,7 @@ public class ShardPlaybackService extends Service {
                 for (TrackItem t : originalQueue) {
                     if (cur == null || !t.id.equals(cur.id)) rest.add(t);
                 }
-                Collections.shuffle(rest);
+                shuffleDistinct(rest, new Random(System.nanoTime()));
                 if (cur != null) {
                     queue.add(cur);
                     queue.addAll(rest);
@@ -768,8 +807,14 @@ public class ShardPlaybackService extends Service {
             }
         }
         if (changed) {
+            TrackItem cur = getCurrentTrack();
+            if (cur != null && !cur.isRemote) {
+                currentSourceTag = "";
+                updateMetadata();
+            }
             rebuildQueueJson();
             persistStateAsync();
+            updateSessionAndNotification(isCurrentlyPlaying());
             publishSnapshot(isCurrentlyPlaying());
         }
     }
@@ -788,7 +833,7 @@ public class ShardPlaybackService extends Service {
         } else {
             if (shuffleOn && queue.size() > 2) {
                 TrackItem lastPlayed = getCurrentTrack();
-                Collections.shuffle(queue);
+                Collections.shuffle(queue, new Random(System.nanoTime()));
                 if (lastPlayed != null && queue.get(0).id.equals(lastPlayed.id)) {
                     Collections.swap(queue, 0, queue.size() - 1);
                 }
@@ -860,6 +905,10 @@ public class ShardPlaybackService extends Service {
     }
 
     private void loadCurrentTrack(int startMs, boolean autoplay) {
+        loadCurrentTrackInternal(startMs, autoplay, false, true);
+    }
+
+    private void loadCurrentTrackInternal(int startMs, boolean autoplay, boolean forceFreshResolve, boolean resetRetries) {
         TrackItem track = getCurrentTrack();
         if (track == null) {
             releasePlayer();
@@ -870,6 +919,7 @@ public class ShardPlaybackService extends Service {
             return;
         }
 
+        if (resetRetries) prematureRetryCount = 0;
         releasePlayer();
         currentTitle = track.title;
         currentArtist = track.artist;
@@ -900,17 +950,34 @@ public class ShardPlaybackService extends Service {
             final String remoteId = track.remoteId;
             resolveExecutor.execute(() -> {
                 if (token != loadToken) return;
-                try {
-                    ShardYtEngine.ResolvedStreamInfo info = ShardYtEngine.getInstance().resolveAudioInfo(remoteId, false);
+                ShardYtEngine.ResolvedStreamInfo info = null;
+                Exception lastErr = null;
+                for (int attempt = 0; attempt < 2; attempt++) {
                     if (token != loadToken) return;
+                    boolean fresh = forceFreshResolve || attempt > 0;
+                    if (attempt > 0) {
+                        ShardYtEngine.getInstance().resetConnections();
+                        ShardYtEngine.getInstance().evictStreamCache(remoteId);
+                    }
+                    try {
+                        info = ShardYtEngine.getInstance().resolveAudioInfo(remoteId, fresh);
+                        if (info != null && info.candidates != null && !info.candidates.isEmpty()) {
+                            break;
+                        }
+                    } catch (Exception e) {
+                        lastErr = e;
+                    }
+                }
+                if (token != loadToken) return;
+                if (info != null && info.candidates != null && !info.candidates.isEmpty()) {
+                    final ShardYtEngine.ResolvedStreamInfo resolved = info;
                     handler.post(() -> {
                         if (token != loadToken) return;
-                        if (info.durationSec > 0) currentDurationMs = info.durationSec * 1000L;
-                        prepareRemoteCandidate(info.candidates, 0, remoteId, token, autoplay);
+                        if (resolved.durationSec > 0) currentDurationMs = resolved.durationSec * 1000L;
+                        prepareRemoteCandidate(resolved.candidates, 0, remoteId, token, autoplay);
                     });
-                } catch (Exception e) {
-                    if (token != loadToken) return;
-                    final String msg = ShardYtEngine.safeMsg(e);
+                } else {
+                    final String msg = ShardYtEngine.safeMsg(lastErr != null ? lastErr : new Exception("Не удалось загрузить поток"));
                     handler.post(() -> {
                         if (token != loadToken) return;
                         loadingStream = false;
@@ -954,6 +1021,13 @@ public class ShardPlaybackService extends Service {
         }
     }
 
+    private void cancelPrepareWatchdog() {
+        if (prepareWatchdog != null) {
+            handler.removeCallbacks(prepareWatchdog);
+            prepareWatchdog = null;
+        }
+    }
+
     private void prepareRemoteCandidate(
             List<ShardYtEngine.StreamCandidate> candidates,
             int idx,
@@ -963,6 +1037,7 @@ public class ShardPlaybackService extends Service {
     ) {
         if (token != loadToken) return;
         if (candidates == null || idx >= candidates.size()) {
+            cancelPrepareWatchdog();
             loadingStream = false;
             ShardYtEngine.getInstance().evictStreamCache(remoteId);
             releasePlayer();
@@ -977,19 +1052,36 @@ public class ShardPlaybackService extends Service {
         loadingStream = true;
         ShardYtEngine.StreamCandidate cand = candidates.get(idx);
 
-        // Проксируем через LocalStreamProxy (чанки 512 КБ без YouTube throttle!)
         MediaPlayer mp = new MediaPlayer();
         player = mp;
         try {
             mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
             mp.setAudioAttributes(buildAudioAttrs());
-            String proxyUrl = LocalStreamProxy.getInstance().registerStream(cand.url, cand.isOpus);
+            String proxyUrl = LocalStreamProxy.getInstance().registerStream(cand.url, cand.isOpus, remoteId);
             mp.setDataSource(proxyUrl);
             attachPlayerListeners(mp, token, candidates, idx, remoteId, autoplay);
             mp.prepareAsync();
+
+            cancelPrepareWatchdog();
+            prepareWatchdog = () -> {
+                if (token != loadToken || player != mp || prepared) return;
+                prepareRemoteCandidate(candidates, idx + 1, remoteId, token, autoplay);
+            };
+            handler.postDelayed(prepareWatchdog, 15000L);
         } catch (Exception e) {
             releasePlayer();
             prepareRemoteCandidate(candidates, idx + 1, remoteId, token, autoplay);
+        }
+    }
+
+    private void finishPreparedStart(MediaPlayer p, int token) {
+        if (token != loadToken || p != player || !prepared) return;
+        updateMetadata();
+        if (pendingPlay) {
+            playInternal();
+        } else {
+            updateSessionAndNotification(false);
+            publishSnapshot(false);
         }
     }
 
@@ -1003,30 +1095,66 @@ public class ShardPlaybackService extends Service {
     ) {
         mp.setOnPreparedListener(p -> {
             if (token != loadToken || p != player) return;
+            cancelPrepareWatchdog();
             prepared = true;
             loadingStream = false;
             int dur = p.getDuration();
             if (dur > 0) currentDurationMs = dur;
-            if (pendingSeekMs > 0 && currentDurationMs > 500) {
-                p.seekTo((int) Math.min(pendingSeekMs, currentDurationMs - 300));
-            }
-            updateMetadata();
-            if (pendingPlay) {
-                playInternal();
+
+            int targetSeek = pendingSeekMs;
+            pendingSeekMs = 0;
+            if (targetSeek > 1000 && currentDurationMs > 2000) {
+                int clamped = (int) Math.min(targetSeek, currentDurationMs - 400);
+                final boolean[] done = {false};
+                final Runnable fallback = () -> {
+                    if (done[0]) return;
+                    done[0] = true;
+                    try { p.setOnSeekCompleteListener(null); } catch (Throwable ignored) {}
+                    finishPreparedStart(p, token);
+                };
+                p.setOnSeekCompleteListener(mp2 -> {
+                    if (done[0]) return;
+                    done[0] = true;
+                    handler.removeCallbacks(fallback);
+                    try { mp2.setOnSeekCompleteListener(null); } catch (Throwable ignored) {}
+                    finishPreparedStart(mp2, token);
+                });
+                handler.postDelayed(fallback, 1500L);
+                try {
+                    p.seekTo(clamped);
+                } catch (Exception e) {
+                    fallback.run();
+                }
             } else {
-                updateSessionAndNotification(false);
-                publishSnapshot(false);
+                finishPreparedStart(p, token);
             }
         });
 
         mp.setOnCompletionListener(p -> {
             if (token != loadToken || p != player) return;
             handler.removeCallbacks(progressTicker);
+
+            TrackItem cur = getCurrentTrack();
+            long posMs = 0L;
+            try { posMs = Math.max(0, p.getCurrentPosition()); } catch (Exception ignored) {}
+            long durMs = currentDurationMs > 0
+                    ? currentDurationMs
+                    : (cur != null && cur.duration > 0 ? cur.duration * 1000L : 0L);
+
+            // Защита от преждевременного обрыва HTTP-потока на нескачанных треках
+            if (cur != null && cur.isRemote && durMs > 15000L && posMs > 1000L
+                    && posMs < (durMs - 5000L) && prematureRetryCount < 2) {
+                prematureRetryCount++;
+                ShardYtEngine.getInstance().evictStreamCache(cur.remoteId);
+                loadCurrentTrackInternal((int) posMs, true, true, false);
+                return;
+            }
             playNextInternal(false);
         });
 
         mp.setOnErrorListener((p, what, extra) -> {
             if (token != loadToken) return true;
+            cancelPrepareWatchdog();
             if (remoteCandidates != null && remoteIdx + 1 < remoteCandidates.size()) {
                 prepareRemoteCandidate(remoteCandidates, remoteIdx + 1, remoteId, token, autoplay);
                 return true;
@@ -1048,19 +1176,34 @@ public class ShardPlaybackService extends Service {
                 .build();
     }
 
+    private void cancelLoadingInternal() {
+        loadToken++;
+        cancelPrepareWatchdog();
+        loadingStream = false;
+        pendingPlay = false;
+        handler.removeCallbacks(progressTicker);
+        releasePlayer();
+        persistStateAsync();
+        updateSessionAndNotification(false);
+        publishSnapshot(false);
+    }
+
     private void playInternal() {
         pendingPlay = true;
-        if (player == null) {
+        if (player == null || (!prepared && !loadingStream)) {
+            if (player != null) releasePlayer();
             if (getCurrentTrack() != null && !loadingStream) {
                 loadCurrentTrack(pendingSeekMs, true);
             } else {
                 updateSessionAndNotification(loadingStream);
+                publishSnapshot(false);
             }
             return;
         }
         if (!prepared) return;
         if (!requestAudioFocus()) {
             updateSessionAndNotification(false);
+            publishSnapshot(false);
             return;
         }
         try {
@@ -1077,6 +1220,10 @@ public class ShardPlaybackService extends Service {
     }
 
     private void pauseInternal() {
+        if (loadingStream) {
+            cancelLoadingInternal();
+            return;
+        }
         pendingPlay = false;
         handler.removeCallbacks(progressTicker);
         releaseWifiLock();
@@ -1132,6 +1279,7 @@ public class ShardPlaybackService extends Service {
     }
 
     private void releasePlayer() {
+        cancelPrepareWatchdog();
         prepared = false;
         releaseWifiLock();
         final MediaPlayer old = player;
@@ -1225,13 +1373,18 @@ public class ShardPlaybackService extends Service {
     }
 
     private String buildNotifSubtitle() {
-        if (loadingStream) {
-            return currentSourceTag.isEmpty() ? "ytm" : currentSourceTag;
+        String base;
+        if (!currentArtist.isEmpty() && !currentAlbum.isEmpty()) {
+            base = currentArtist + " · " + currentAlbum;
+        } else if (!currentArtist.isEmpty()) {
+            base = currentArtist;
+        } else {
+            base = currentAlbum;
         }
-        if (!currentAlbum.isEmpty() && !currentArtist.isEmpty()) {
-            return currentArtist + " · " + currentAlbum;
+        if (!currentSourceTag.isEmpty()) {
+            return base.isEmpty() ? currentSourceTag : (currentSourceTag + " · " + base);
         }
-        return currentArtist;
+        return base;
     }
 
     private void updateMetadata() {
@@ -1447,3 +1600,4 @@ public class ShardPlaybackService extends Service {
         return null;
     }
 }
+

@@ -21,7 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class WaveformExtractor {
-    private static final int BAR_COUNT = 52;
+    private static final int BAR_COUNT = 50;
     private static final WaveformExtractor INSTANCE = new WaveformExtractor();
 
     public static WaveformExtractor getInstance() {
@@ -103,7 +103,7 @@ public final class WaveformExtractor {
     }
 
     /**
-     * Быстрое сэмплирование реальной громкости (RMS) в 52 равномерных точках аудиофайла.
+     * Быстрое сэмплирование реальной громкости (RMS) в 50 равномерных точках аудиофайла.
      */
     private int[] analyzeLocalAudio(Context ctx, long mediaId) {
         MediaExtractor extractor = new MediaExtractor();
@@ -224,3 +224,4 @@ public final class WaveformExtractor {
         }
     }
 }
+

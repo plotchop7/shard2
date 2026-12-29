@@ -9,10 +9,11 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
@@ -24,8 +25,8 @@ import okhttp3.Response;
 
 /**
  * Локальный loopback-прокси на 127.0.0.1 для системного MediaPlayer.
- * Читает удалённый аудиопоток YouTube чанками по 512 КБ (обходя n-throttle и обрывы)
- * и отдаёт его с полной поддержкой HTTP Range.
+ * Читает удалённый аудиопоток YouTube чанками по 512 КБ с автоповторами,
+ * обновлением протухшей ссылки и полной поддержкой HTTP Range.
  */
 public final class LocalStreamProxy {
     private static final int CHUNK_SIZE = 512 * 1024;
@@ -39,13 +40,18 @@ public final class LocalStreamProxy {
     }
 
     private static final class Entry {
-        final String url;
+        volatile String url;
         final String mime;
+        final String remoteId;
+        final boolean isOpus;
         volatile long totalLen = -1L;
+        volatile boolean refreshed = false;
 
-        Entry(String url, String mime) {
+        Entry(String url, String mime, String remoteId, boolean isOpus) {
             this.url = url;
             this.mime = mime;
+            this.remoteId = remoteId != null ? remoteId : "";
+            this.isOpus = isOpus;
         }
     }
 
@@ -54,23 +60,29 @@ public final class LocalStreamProxy {
     private volatile boolean started = false;
     private final ExecutorService acceptExec = Executors.newSingleThreadExecutor();
     private final ExecutorService clientExec = Executors.newCachedThreadPool();
-    private final Map<String, Entry> entries = new ConcurrentHashMap<>();
+    private final Map<String, Entry> entries = Collections.synchronizedMap(
+            new LinkedHashMap<String, Entry>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) {
+                    return size() > 24;
+                }
+            }
+    );
 
     private LocalStreamProxy() {
     }
 
-    public synchronized String registerStream(String remoteUrl, boolean isOpus) throws IOException {
+    public synchronized String registerStream(String remoteUrl, boolean isOpus, String remoteId) throws IOException {
         ensureStarted();
-        if (entries.size() > 16) entries.clear();
         String token = UUID.randomUUID().toString().replace("-", "");
         String mime = isOpus ? "audio/webm" : "audio/mp4";
-        entries.put(token, new Entry(remoteUrl, mime));
+        entries.put(token, new Entry(remoteUrl, mime, remoteId, isOpus));
         return "http://127.0.0.1:" + port + "/s/" + token;
     }
 
     private void ensureStarted() throws IOException {
         if (started && serverSocket != null && !serverSocket.isClosed()) return;
-        serverSocket = new ServerSocket(0, 12, InetAddress.getByName("127.0.0.1"));
+        serverSocket = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
         port = serverSocket.getLocalPort();
         started = true;
         acceptExec.execute(() -> {
@@ -86,9 +98,38 @@ public final class LocalStreamProxy {
         });
     }
 
+    private boolean tryRefreshEntryUrl(Entry entry) {
+        if (entry == null || entry.remoteId.isEmpty() || entry.refreshed) return false;
+        synchronized (entry) {
+            if (entry.refreshed) return true;
+            try {
+                ShardYtEngine.getInstance().resetConnections();
+                ShardYtEngine.getInstance().evictStreamCache(entry.remoteId);
+                ShardYtEngine.ResolvedStreamInfo fresh =
+                        ShardYtEngine.getInstance().resolveAudioInfo(entry.remoteId, true);
+                if (fresh != null && fresh.candidates != null) {
+                    for (ShardYtEngine.StreamCandidate c : fresh.candidates) {
+                        if (c.isOpus == entry.isOpus) {
+                            entry.url = c.url;
+                            entry.refreshed = true;
+                            return true;
+                        }
+                    }
+                    if (!fresh.candidates.isEmpty()) {
+                        entry.url = fresh.candidates.get(0).url;
+                        entry.refreshed = true;
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return false;
+        }
+    }
+
     private void handleClient(Socket sock) {
         try (Socket s = sock) {
-            s.setSoTimeout(25000);
+            s.setSoTimeout(45000);
             BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
             String reqLine = reader.readLine();
             if (reqLine == null || reqLine.isEmpty()) return;
@@ -123,9 +164,9 @@ public final class LocalStreamProxy {
 
             OkHttpClient client = ShardYtEngine.getInstance().getHttpClient();
 
-            // Узнаём точную длину потока, если ещё не знаем
             if (entry.totalLen <= 0) {
-                entry.totalLen = probeLength(client, entry.url);
+                long probed = probeLength(client, entry);
+                if (probed > 0) entry.totalLen = probed;
             }
 
             long total = entry.totalLen;
@@ -173,7 +214,6 @@ public final class LocalStreamProxy {
 
             if ("HEAD".equals(method)) return;
 
-            // Стримим в MediaPlayer быстрыми чанками по 512 КБ
             long pos = reqStart;
             long endTarget = (total > 0 && reqEnd >= reqStart) ? reqEnd : Long.MAX_VALUE;
             byte[] buf = new byte[16384];
@@ -181,7 +221,15 @@ public final class LocalStreamProxy {
             while (pos <= endTarget) {
                 long chunkEnd = Math.min(pos + CHUNK_SIZE - 1, endTarget);
                 boolean ok = false;
-                for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+                for (int attempt = 0; attempt < 4 && !ok; attempt++) {
+                    if (attempt > 0) {
+                        try {
+                            Thread.sleep(attempt * 300L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                    }
                     Request req = new Request.Builder()
                             .url(entry.url)
                             .header("User-Agent", ShardYtEngine.USER_AGENT)
@@ -192,6 +240,12 @@ public final class LocalStreamProxy {
                     try (Response resp = client.newCall(req).execute()) {
                         int code = resp.code();
                         if (code == 416) {
+                            return;
+                        }
+                        if (code == 403 || code == 410) {
+                            if (tryRefreshEntryUrl(entry)) {
+                                continue;
+                            }
                             return;
                         }
                         if ((code != 200 && code != 206) || resp.body() == null) {
@@ -214,12 +268,14 @@ public final class LocalStreamProxy {
                             }
                             out.flush();
                             if (readInChunk > 0) ok = true;
-                            if (code == 200) return;
+                            if (code == 200 && (entry.totalLen <= 0 || pos > endTarget)) return;
                         }
                     } catch (IOException ioe) {
-                        // Если сам MediaPlayer закрыл сокет (например, при перемотке/смене трека) — выходим тихо
                         if (s.isClosed() || s.isOutputShutdown()) return;
-                        if (attempt == 1) return;
+                        if (attempt >= 2) {
+                            ShardYtEngine.getInstance().resetConnections();
+                        }
+                        if (attempt == 3) return;
                     }
                 }
                 if (!ok) return;
@@ -228,19 +284,26 @@ public final class LocalStreamProxy {
         }
     }
 
-    private long probeLength(OkHttpClient client, String url) {
-        Request req = new Request.Builder()
-                .url(url)
-                .header("User-Agent", ShardYtEngine.USER_AGENT)
-                .header("Accept", "*/*")
-                .header("Accept-Encoding", "identity")
-                .header("Range", "bytes=0-1")
-                .build();
-        try (Response resp = client.newCall(req).execute()) {
-            return parseTotalFromResponse(resp);
-        } catch (Throwable ignored) {
-            return -1L;
+    private long probeLength(OkHttpClient client, Entry entry) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Request req = new Request.Builder()
+                    .url(entry.url)
+                    .header("User-Agent", ShardYtEngine.USER_AGENT)
+                    .header("Accept", "*/*")
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", "bytes=0-1")
+                    .build();
+            try (Response resp = client.newCall(req).execute()) {
+                int code = resp.code();
+                if ((code == 403 || code == 410) && tryRefreshEntryUrl(entry)) {
+                    continue;
+                }
+                long len = parseTotalFromResponse(resp);
+                if (len > 0) return len;
+            } catch (Throwable ignored) {
+            }
         }
+        return -1L;
     }
 
     private long parseTotalFromResponse(Response resp) {

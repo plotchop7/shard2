@@ -158,6 +158,41 @@ public final class ShardYtEngine {
         }
     }
 
+    private static final class TabContinuation {
+        final ListLinkHandler tab;
+        final Page nextPage;
+
+        TabContinuation(ListLinkHandler tab, Page nextPage) {
+            this.tab = tab;
+            this.nextPage = nextPage;
+        }
+    }
+
+    private static final class ArtistAlbumsPageState {
+        final String artistName;
+        final String sourceTag;
+        final Set<String> seenAlbums;
+        final List<TabContinuation> tabQueue;
+        SearchQueryHandler searchHandler;
+        Page searchNextPage;
+
+        ArtistAlbumsPageState(
+                String artistName,
+                String sourceTag,
+                Set<String> seenAlbums,
+                List<TabContinuation> tabQueue,
+                SearchQueryHandler searchHandler,
+                Page searchNextPage
+        ) {
+            this.artistName = artistName;
+            this.sourceTag = sourceTag;
+            this.seenAlbums = seenAlbums;
+            this.tabQueue = tabQueue;
+            this.searchHandler = searchHandler;
+            this.searchNextPage = searchNextPage;
+        }
+    }
+
     private static final class PublishedTrack {
         final long mediaId;
         final String filePath;
@@ -194,6 +229,16 @@ public final class ShardYtEngine {
                 }
             }
     );
+    private final Map<String, ArtistAlbumsPageState> artistAlbumPages = Collections.synchronizedMap(
+            new LinkedHashMap<String, ArtistAlbumsPageState>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, ArtistAlbumsPageState> eldest) {
+                    return size() > 24;
+                }
+            }
+    );
+    private static final String TAG_DOWNLOAD = "shard_dl";
+    private static final ThreadLocal<Boolean> IN_DOWNLOAD = new ThreadLocal<>();
 
     private ShardYtEngine() {
     }
@@ -215,6 +260,18 @@ public final class ShardYtEngine {
         }
     }
 
+    public void cancelDownloadCalls() {
+        try {
+            for (Call c : httpClient.dispatcher().queuedCalls()) {
+                if (TAG_DOWNLOAD.equals(c.request().tag())) c.cancel();
+            }
+            for (Call c : httpClient.dispatcher().runningCalls()) {
+                if (TAG_DOWNLOAD.equals(c.request().tag())) c.cancel();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static final class OkHttpNewPipeDownloader extends Downloader {
         private final OkHttpClient client;
 
@@ -225,6 +282,9 @@ public final class ShardYtEngine {
         @Override
         public Response execute(Request request) throws IOException, ReCaptchaException {
             okhttp3.Request.Builder builder = new okhttp3.Request.Builder().url(request.url());
+            if (Boolean.TRUE.equals(IN_DOWNLOAD.get())) {
+                builder.tag(TAG_DOWNLOAD);
+            }
             boolean hasUa = false;
             Map<String, List<String>> reqHeaders = request.headers();
             if (reqHeaders != null) {
@@ -534,29 +594,6 @@ public final class ShardYtEngine {
         return out;
     }
 
-    private JSONArray findMatchingTopAlbums(String query, boolean isYtm, String sourceTag) {
-        JSONArray matched = new JSONArray();
-        String qNorm = query.trim().toLowerCase(Locale.ROOT);
-        if (qNorm.length() < 2) return matched;
-        try {
-            String filter = isYtm ? "music_albums" : "playlists";
-            SearchQueryHandler h = ServiceList.YouTube
-                    .getSearchQHFactory()
-                    .fromQuery(query.trim(), Collections.singletonList(filter), "");
-            SearchInfo info = SearchInfo.getInfo(ServiceList.YouTube, h);
-            JSONArray cands = mapSearchInfoItems(info.getRelatedItems(), "albums", sourceTag);
-            for (int i = 0; i < cands.length() && matched.length() < 2; i++) {
-                JSONObject alb = cands.optJSONObject(i);
-                if (alb == null) continue;
-                String tNorm = alb.optString("title", "").trim().toLowerCase(Locale.ROOT);
-                if (!tNorm.isEmpty() && (tNorm.contains(qNorm) || qNorm.contains(tNorm))) {
-                    matched.put(alb);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return matched;
-    }
 
     public JSONObject search(String query, String kind, String source) throws Exception {
         ensureInit();
@@ -600,10 +637,7 @@ public final class ShardYtEngine {
             throw new IOException("Поиск: " + lastErr);
         }
 
-        // Если ищем треки — проверяем, нет ли точного/частичного совпадения по названию альбома на первые места
-        JSONArray topAlbums = "tracks".equals(kind)
-                ? findMatchingTopAlbums(query, isYtm, sourceTag)
-                : new JSONArray();
+        JSONArray topAlbums = new JSONArray();
 
         String token = null;
         if (usedHandler != null && nextPage != null) {
@@ -728,6 +762,9 @@ public final class ShardYtEngine {
         JSONArray tracks = new JSONArray();
         Set<String> seenAlbums = new HashSet<>();
         Set<String> seenTracks = new HashSet<>();
+        List<TabContinuation> albumContinuations = new ArrayList<>();
+        SearchQueryHandler fallbackSearchHandler = null;
+        Page fallbackSearchNext = null;
 
         List<ListLinkHandler> tabs = info.getTabs();
         if (tabs != null) {
@@ -745,37 +782,43 @@ public final class ShardYtEngine {
                 try {
                     ChannelTabInfo tabInfo = ChannelTabInfo.getInfo(ServiceList.YouTube, tab);
                     List<InfoItem> items = tabInfo.getRelatedItems();
-                    if (items == null) continue;
-                    for (InfoItem it : items) {
-                        if (it instanceof PlaylistInfoItem) {
-                            PlaylistInfoItem p = (PlaylistInfoItem) it;
-                            String pid = extractPlaylistId(p.getUrl());
-                            if (pid == null) pid = p.getUrl();
-                            if (pid == null || !seenAlbums.add(pid)) continue;
-                            JSONObject a = new JSONObject();
-                            a.put("id", pid);
-                            a.put("title", p.getName() != null ? p.getName().trim() : "Релиз");
-                            a.put("artist", artistName);
-                            a.put("source", tag);
-                            a.put("thumb", pickBestThumbnail(p.getThumbnails()));
-                            a.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
-                            albums.put(a);
-                        } else if (it instanceof StreamInfoItem) {
-                            StreamInfoItem s = (StreamInfoItem) it;
-                            if (s.getDuration() <= 0) continue;
-                            String vid = extractVideoId(s.getUrl());
-                            if (vid == null || !seenTracks.add(vid)) continue;
-                            CleanedMeta meta = cleanTrackMeta(s.getName(), artistName, "", "", "");
-                            JSONObject tr = new JSONObject();
-                            tr.put("remoteId", vid);
-                            tr.put("title", meta.title);
-                            tr.put("artist", meta.artist);
-                            tr.put("album", "");
-                            tr.put("source", tag);
-                            tr.put("thumb", pickBestThumbnail(s.getThumbnails()));
-                            tr.put("duration", s.getDuration());
-                            tracks.put(tr);
+                    boolean foundAnyPlaylist = false;
+                    if (items != null) {
+                        for (InfoItem it : items) {
+                            if (it instanceof PlaylistInfoItem) {
+                                foundAnyPlaylist = true;
+                                PlaylistInfoItem p = (PlaylistInfoItem) it;
+                                String pid = extractPlaylistId(p.getUrl());
+                                if (pid == null) pid = p.getUrl();
+                                if (pid == null || !seenAlbums.add(pid)) continue;
+                                JSONObject a = new JSONObject();
+                                a.put("id", pid);
+                                a.put("title", p.getName() != null ? p.getName().trim() : "Релиз");
+                                a.put("artist", artistName);
+                                a.put("source", tag);
+                                a.put("thumb", pickBestThumbnail(p.getThumbnails()));
+                                a.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
+                                albums.put(a);
+                            } else if (it instanceof StreamInfoItem) {
+                                StreamInfoItem s = (StreamInfoItem) it;
+                                if (s.getDuration() <= 0) continue;
+                                String vid = extractVideoId(s.getUrl());
+                                if (vid == null || !seenTracks.add(vid)) continue;
+                                CleanedMeta meta = cleanTrackMeta(s.getName(), artistName, "", "", "");
+                                JSONObject tr = new JSONObject();
+                                tr.put("remoteId", vid);
+                                tr.put("title", meta.title);
+                                tr.put("artist", meta.artist);
+                                tr.put("album", "");
+                                tr.put("source", tag);
+                                tr.put("thumb", pickBestThumbnail(s.getThumbnails()));
+                                tr.put("duration", s.getDuration());
+                                tracks.put(tr);
+                            }
                         }
+                    }
+                    if ((wantAlbums || foundAnyPlaylist) && tabInfo.getNextPage() != null) {
+                        albumContinuations.add(new TabContinuation(tab, tabInfo.getNextPage()));
                     }
                 } catch (Exception ignored) {
                 }
@@ -808,8 +851,20 @@ public final class ShardYtEngine {
                         }
                     }
                 }
+                if (sInfo.getNextPage() != null) {
+                    fallbackSearchHandler = handler;
+                    fallbackSearchNext = sInfo.getNextPage();
+                }
             } catch (Exception ignored) {
             }
+        }
+
+        String albumsNextToken = null;
+        if (!albumContinuations.isEmpty() || (fallbackSearchHandler != null && fallbackSearchNext != null)) {
+            albumsNextToken = UUID.randomUUID().toString();
+            artistAlbumPages.put(albumsNextToken, new ArtistAlbumsPageState(
+                    artistName, tag, seenAlbums, albumContinuations, fallbackSearchHandler, fallbackSearchNext
+            ));
         }
 
         JSONObject res = new JSONObject();
@@ -818,7 +873,97 @@ public final class ShardYtEngine {
         res.put("name", artistName);
         res.put("albums", albums);
         res.put("tracks", tracks);
+        res.put("albumsNextToken", albumsNextToken != null ? albumsNextToken : JSONObject.NULL);
         return res;
+    }
+
+    public JSONObject fetchArtistMoreAlbums(String token) throws Exception {
+        ArtistAlbumsPageState state = token != null ? artistAlbumPages.get(token) : null;
+        if (state == null) {
+            JSONObject empty = new JSONObject();
+            empty.put("ok", true);
+            empty.put("albums", new JSONArray());
+            empty.put("nextToken", JSONObject.NULL);
+            return empty;
+        }
+        ensureInit();
+        JSONArray added = new JSONArray();
+
+        synchronized (state) {
+            while (added.length() == 0 && !state.tabQueue.isEmpty()) {
+                TabContinuation cont = state.tabQueue.remove(0);
+                try {
+                    ListExtractor.InfoItemsPage<InfoItem> page =
+                            ChannelTabInfo.getMoreItems(ServiceList.YouTube, cont.tab, cont.nextPage);
+                    if (page != null && page.getItems() != null) {
+                        for (InfoItem it : page.getItems()) {
+                            if (it instanceof PlaylistInfoItem) {
+                                PlaylistInfoItem p = (PlaylistInfoItem) it;
+                                String pid = extractPlaylistId(p.getUrl());
+                                if (pid == null) pid = p.getUrl();
+                                if (pid == null || !state.seenAlbums.add(pid)) continue;
+                                JSONObject a = new JSONObject();
+                                a.put("id", pid);
+                                a.put("title", p.getName() != null ? p.getName().trim() : "Релиз");
+                                a.put("artist", state.artistName);
+                                a.put("source", state.sourceTag);
+                                a.put("thumb", pickBestThumbnail(p.getThumbnails()));
+                                a.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
+                                added.put(a);
+                            }
+                        }
+                    }
+                    if (page != null && page.getNextPage() != null) {
+                        state.tabQueue.add(0, new TabContinuation(cont.tab, page.getNextPage()));
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (added.length() == 0 && state.searchHandler != null && state.searchNextPage != null) {
+                try {
+                    ListExtractor.InfoItemsPage<InfoItem> page =
+                            SearchInfo.getMoreItems(ServiceList.YouTube, state.searchHandler, state.searchNextPage);
+                    if (page != null && page.getItems() != null) {
+                        for (InfoItem it : page.getItems()) {
+                            if (it instanceof PlaylistInfoItem) {
+                                PlaylistInfoItem p = (PlaylistInfoItem) it;
+                                String pid = extractPlaylistId(p.getUrl());
+                                if (pid == null) pid = p.getUrl();
+                                if (pid == null || !state.seenAlbums.add(pid)) continue;
+                                JSONObject a = new JSONObject();
+                                a.put("id", pid);
+                                a.put("title", p.getName() != null ? p.getName().trim() : "Релиз");
+                                a.put("artist", cleanArtistName(
+                                        p.getUploaderName() != null && !p.getUploaderName().isEmpty()
+                                                ? p.getUploaderName() : state.artistName));
+                                a.put("source", state.sourceTag);
+                                a.put("thumb", pickBestThumbnail(p.getThumbnails()));
+                                a.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
+                                added.put(a);
+                            }
+                        }
+                    }
+                    state.searchNextPage = (page != null) ? page.getNextPage() : null;
+                } catch (Exception ignored) {
+                    state.searchNextPage = null;
+                }
+            }
+
+            boolean hasMore = !state.tabQueue.isEmpty() || (state.searchHandler != null && state.searchNextPage != null);
+            String nextToken = null;
+            if (hasMore) {
+                nextToken = UUID.randomUUID().toString();
+                artistAlbumPages.put(nextToken, state);
+            }
+            artistAlbumPages.remove(token);
+
+            JSONObject res = new JSONObject();
+            res.put("ok", true);
+            res.put("albums", added);
+            res.put("nextToken", nextToken != null ? nextToken : JSONObject.NULL);
+            return res;
+        }
     }
 
     // --- РАЗРЕШЕНИЕ АУДИОПОТОКОВ С КЭШЕМ ---
@@ -968,6 +1113,7 @@ public final class ShardYtEngine {
 
                     okhttp3.Request req = new okhttp3.Request.Builder()
                             .url(streamUrl)
+                            .tag(TAG_DOWNLOAD)
                             .header("User-Agent", USER_AGENT)
                             .header("Accept", "*/*")
                             .header("Accept-Encoding", "identity")
@@ -1287,6 +1433,7 @@ public final class ShardYtEngine {
         File srcFile = new File(workDir, videoId + ".src");
         File muxFile = new File(workDir, videoId + ".mux");
 
+        IN_DOWNLOAD.set(Boolean.TRUE);
         try {
             if (progressCb != null) progressCb.onProgress(2);
             ResolvedStreamInfo info = resolveAudioInfo(videoId, forceFresh);
@@ -1384,8 +1531,10 @@ public final class ShardYtEngine {
             res.put("addedAt", System.currentTimeMillis());
             return res;
         } finally {
+            IN_DOWNLOAD.remove();
             if (srcFile.exists()) srcFile.delete();
             if (muxFile.exists()) muxFile.delete();
         }
     }
 }
+

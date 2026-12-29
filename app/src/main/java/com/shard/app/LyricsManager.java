@@ -302,3 +302,4 @@ public final class LyricsManager {
         try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; }
     }
 }
+

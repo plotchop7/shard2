@@ -46,3 +46,4 @@ jobs:
         with:
           name: shard${{ github.run_number }}
           path: dist/*.apk
+

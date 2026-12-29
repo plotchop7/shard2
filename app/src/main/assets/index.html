@@ -14,6 +14,10 @@
         <div id="brand-refresh" class="brand-wrap">
           <span class="brand-name">shard</span>
         </div>
+        <form id="topbar-search-form" class="topbar-search" hidden>
+          <input id="input-topbar-search" type="search" placeholder="Поиск..." autocomplete="off">
+          <button type="button" id="btn-topbar-source" class="topbar-source-btn" aria-label="Источник">ytm</button>
+        </form>
         <div class="topbar-actions">
           <button id="btn-search" class="icon-btn" aria-label="Поиск">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
@@ -27,7 +31,7 @@
 
     <main id="view-container" class="workspace"></main>
 
-    <!-- Плашка фоновой загрузки (раскрывается как 30%-шторка, всегда поверх активных панелей) -->
+    <!-- Плашка фоновой загрузки -->
     <div id="dl-bar" class="dl-bar" hidden>
       <div class="dl-bar-main">
         <div id="dl-status" class="dl-status"></div>
@@ -51,7 +55,7 @@
         </div>
         <div class="mini-actions">
           <button id="btn-mini-play" class="mini-play-btn" aria-label="Старт/Пауза">
-            <svg id="icon-mini-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"></svg>
+            <svg id="icon-mini-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"></svg>
           </button>
         </div>
       </div>
@@ -60,7 +64,7 @@
     <!-- Затемнение под шторками -->
     <div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
 
-    <!-- Выдвижная 30%-панель плеера (чистый монохром, без обводок и серости, с напуском вниз) -->
+    <!-- Выдвижная 30%-панель плеера -->
     <section id="player-sheet" class="player-sheet" aria-hidden="true">
       <div class="sheet-handle-wrap"><div class="sheet-handle"></div></div>
 
@@ -89,10 +93,11 @@
         </div>
       </div>
 
-      <!-- Волновая полоса прокрутки по реальной громкости, без серой подложки и рамок -->
+      <!-- Волновая полоса прокрутки по реальной громкости (50 полосок, плавное заполнение по игле) -->
       <div id="wave-capsule" class="wave-capsule">
         <div id="wave-track" class="wave-track">
-          <div id="wave-bars" class="wave-bars"></div>
+          <div id="wave-bars-bg" class="wave-bars wave-bars--bg"></div>
+          <div id="wave-bars-fg" class="wave-bars wave-bars--fg"></div>
           <div id="wave-cursor" class="wave-cursor"></div>
         </div>
         <div class="wave-times">
@@ -101,7 +106,7 @@
         </div>
       </div>
 
-      <!-- Все нижние кнопки справа: Shuffle, Repeat, Текст (T) -->
+      <!-- Нижние кнопки справа: Shuffle, Repeat, Текст (T) -->
       <div class="sheet-foot">
         <button id="btn-shuffle" class="foot-btn" aria-label="Вперемешку">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -125,7 +130,7 @@
       </div>
     </section>
 
-    <!-- Шторка очереди (открывается свайпом вверх по 30%-панели) -->
+    <!-- Шторка очереди -->
     <section id="queue-sheet" class="tall-sheet" aria-hidden="true">
       <div id="queue-head" class="tall-sheet-head">
         <div class="sheet-handle-wrap"><div class="sheet-handle"></div></div>
@@ -137,7 +142,7 @@
       <div id="queue-list" class="tall-sheet-body"></div>
     </section>
 
-    <!-- Шторка текста песни (открывается кнопкой T) -->
+    <!-- Шторка текста песни -->
     <section id="lyrics-sheet" class="tall-sheet" aria-hidden="true">
       <div id="lyrics-head" class="tall-sheet-head">
         <div class="sheet-handle-wrap"><div class="sheet-handle"></div></div>
@@ -148,7 +153,7 @@
       <div id="lyrics-body" class="tall-sheet-body lyrics-body"></div>
     </section>
 
-    <!-- 30%-шторка загрузок (раскрывается из плашки загрузки) -->
+    <!-- 30%-шторка загрузок -->
     <section id="dl-sheet" class="dl-sheet" aria-hidden="true">
       <div id="dl-sheet-head" class="dl-sheet-head">
         <div class="sheet-handle-wrap"><div class="sheet-handle"></div></div>
@@ -158,7 +163,7 @@
             <button id="btn-dl-toggle" class="plain-icon-btn" aria-label="Пауза">
               <svg id="icon-dl-toggle" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"></svg>
             </button>
-            <button id="btn-dl-cancel" class="plain-icon-btn plain-icon-btn--danger" aria-label="Отменить">
+            <button id="btn-dl-cancel" class="plain-icon-btn" aria-label="Отменить">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
                 <line x1="6" y1="6" x2="18" y2="18"></line>
                 <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -169,11 +174,6 @@
       </div>
       <div id="dl-sheet-list" class="dl-sheet-list"></div>
     </section>
-
-    <!-- Полноэкранный цветной просмотр обложки (по 3-секундному зажатию) -->
-    <div id="cover-zoom-overlay" class="cover-zoom-overlay" hidden>
-      <img id="cover-zoom-img" class="cover-zoom-img" src="" alt="">
-    </div>
   </div>
 
   <script defer src="js/bridge.js"></script>

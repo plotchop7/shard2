@@ -206,10 +206,30 @@
         id: data.id || channelId,
         name: data.name || fallbackName || 'Исполнитель',
         albums: data.albums || [],
-        tracks: data.tracks || []
+        tracks: data.tracks || [],
+        albumsNextToken: data.albumsNextToken || null
       };
       cacheSet(artistCache, channelId, res, 20);
       return res;
+    },
+
+    async fetchArtistMoreAlbums(channelId, token) {
+      if (!token) return { albums: [], nextToken: null };
+      const data = await Shard.Bridge.nativeYtArtistMore(token);
+      const added = Array.isArray(data.albums) ? data.albums : [];
+      const next = data.nextToken || null;
+      const cached = cacheGet(artistCache, channelId);
+      if (cached) {
+        const seen = new Set(cached.albums.map((a) => a.id));
+        added.forEach((a) => {
+          if (a && a.id && !seen.has(a.id)) {
+            seen.add(a.id);
+            cached.albums.push(a);
+          }
+        });
+        cached.albumsNextToken = next;
+      }
+      return { albums: added, nextToken: next };
     },
 
     enqueueTracks(items) {
@@ -257,3 +277,4 @@
 
   Shard.Net = Net;
 })(window);
+

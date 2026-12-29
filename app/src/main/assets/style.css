@@ -11,7 +11,6 @@
   --border-hi: #2a2a2a;
   --accent: #ffffff;
   --accent-ink: #000000;
-  --danger: #ff453a;
   --ease: cubic-bezier(.22, 1, .36, 1);
   --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -53,6 +52,15 @@ html, body {
   overscroll-behavior: none;
 }
 
+/* Пасхалка: полная инверсия всего, кроме обложек */
+html.is-inverted {
+  filter: invert(1);
+}
+
+html.is-inverted .art-bw {
+  filter: grayscale(1) contrast(1.2) brightness(0.98) invert(1);
+}
+
 [hidden] {
   display: none !important;
 }
@@ -75,7 +83,7 @@ input[type="search"]::-webkit-search-decoration {
   display: none;
 }
 
-/* Все обложки всегда в ч/б + повышенный контраст, чтобы не было серой каши */
+/* Все обложки в ч/б + контраст */
 .art-bw {
   filter: grayscale(1) contrast(1.2) brightness(0.98);
 }
@@ -94,7 +102,7 @@ input[type="search"]::-webkit-search-decoration {
   padding-bottom: env(safe-area-inset-bottom);
 }
 
-/* Шапка: надпись shard маленькими буквами (область обновления базы без анимки) */
+/* Шапка */
 .topbar {
   flex: 0 0 auto;
   border-bottom: 1px solid var(--border);
@@ -106,12 +114,14 @@ input[type="search"]::-webkit-search-decoration {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 9px 14px;
 }
 
 .brand-wrap {
-  padding: 4px 12px 4px 0;
+  padding: 4px 6px 4px 0;
   cursor: pointer;
+  flex: 0 0 auto;
 }
 
 .brand-name {
@@ -122,10 +132,70 @@ input[type="search"]::-webkit-search-decoration {
   text-transform: none;
 }
 
+/* Встроенная строка поиска в шапке между shard и лупой */
+.topbar-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 0 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-hi);
+  border-radius: 10px;
+  animation: topbar-search-in .2s var(--ease);
+}
+
+.topbar-search:focus-within {
+  border-color: var(--accent);
+}
+
+@keyframes topbar-search-in {
+  from { opacity: 0; transform: scaleX(0.92); transform-origin: right center; }
+  to { opacity: 1; transform: scaleX(1); transform-origin: right center; }
+}
+
+.topbar-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13.5px;
+  user-select: text;
+}
+
+.topbar-search input::placeholder {
+  color: var(--muted);
+}
+
+.topbar-source-btn {
+  appearance: none;
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--surface-hi);
+  color: var(--fg-soft);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform .15s var(--ease);
+}
+
+.topbar-source-btn:active {
+  transform: scale(.9);
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
 }
 
 .icon-btn {
@@ -180,10 +250,6 @@ input[type="search"]::-webkit-search-decoration {
   color: var(--muted);
 }
 
-.plain-icon-btn--danger {
-  color: var(--danger);
-}
-
 .plain-icon-btn:disabled {
   opacity: 0.35;
   pointer-events: none;
@@ -194,6 +260,7 @@ input[type="search"]::-webkit-search-decoration {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: none;
   padding: 10px 12px 14px;
   display: flex;
@@ -211,12 +278,30 @@ input[type="search"]::-webkit-search-decoration {
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
+@keyframes slide-in-left {
+  from { opacity: 0; transform: translate3d(26px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes slide-in-right {
+  from { opacity: 0; transform: translate3d(-26px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
 .workspace.anim-fwd {
   animation: view-in-fwd .24s var(--ease);
 }
 
 .workspace.anim-back {
   animation: view-in-back .22s var(--ease);
+}
+
+.search-body.anim-slide-left {
+  animation: slide-in-left .22s var(--ease);
+}
+
+.search-body.anim-slide-right {
+  animation: slide-in-right .22s var(--ease);
 }
 
 .empty-note {
@@ -229,7 +314,7 @@ input[type="search"]::-webkit-search-decoration {
 }
 
 .inline-err {
-  color: var(--danger);
+  color: var(--fg-soft);
   font-family: var(--mono);
   font-size: 11px;
   text-align: center;
@@ -300,33 +385,35 @@ input[type="search"]::-webkit-search-decoration {
 
 .pl-card-btns {
   display: flex;
-  gap: 5px;
+  align-items: center;
+  gap: 4px;
 }
 
+/* Единый стиль кнопок Play и мини-кнопок как в мини-проигрывателе */
 .pl-mini-btn {
   appearance: none;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 50%;
   border: 0;
-  background: #171717;
-  color: var(--fg);
+  background: transparent;
+  color: var(--muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   line-height: 0;
-  transition: transform .16s var(--ease);
+  transition: transform .15s var(--ease), color .15s;
 }
 
 .pl-mini-btn--play {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: transparent;
+  color: var(--fg);
 }
 
 .pl-mini-btn:active {
-  transform: scale(.86);
+  transform: scale(.84);
 }
 
 /* Строка поиска */
@@ -453,42 +540,14 @@ input[type="search"]::-webkit-search-decoration {
   flex-direction: column;
   gap: 8px;
   flex: 1 1 auto;
+  will-change: transform;
 }
 
-/* Подвкладки поиска */
-.subtabs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  overflow: hidden;
-  flex: 0 0 auto;
+.search-body.is-swiping {
+  transition: none;
 }
 
-.subtab {
-  appearance: none;
-  background: var(--bg);
-  color: var(--muted);
-  border: 0;
-  border-right: 1px solid var(--border);
-  padding: 7px 4px;
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background .18s, color .18s;
-}
-
-.subtab:last-child {
-  border-right: 0;
-}
-
-.subtab.is-active {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-
-/* Панель внутри плейлиста / альбома / артиста (без кнопки Назад) */
+/* Панель внутри плейлиста / альбома / артиста */
 .section-bar {
   display: flex;
   align-items: center;
@@ -508,25 +567,143 @@ input[type="search"]::-webkit-search-decoration {
   min-width: 0;
 }
 
+/* Кастомный выпадающий список сортировки + кнопка реверса */
 .sort-row {
   display: flex;
   align-items: center;
   gap: 8px;
+  position: relative;
+  z-index: 6;
 }
 
-.sort-select {
+.sort-dropdown {
+  position: relative;
   flex: 1 1 auto;
-  height: 34px;
+  min-width: 0;
+}
+
+.sort-dropdown-btn {
+  appearance: none;
+  width: 100%;
+  height: 36px;
   background: var(--surface);
   color: var(--fg);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0 10px;
-  font-size: 12px;
-  outline: none;
+  border-radius: 11px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color .18s, background .16s;
 }
 
-/* Компактный список треков с обложками слева */
+.sort-dropdown-btn:active {
+  background: var(--surface-hi);
+}
+
+.sort-dropdown.is-open .sort-dropdown-btn {
+  border-color: var(--accent);
+}
+
+.sort-dropdown-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sort-dropdown-chevron {
+  color: var(--muted);
+  transition: transform .2s var(--ease);
+}
+
+.sort-dropdown.is-open .sort-dropdown-chevron {
+  transform: rotate(180deg);
+  color: var(--fg);
+}
+
+.sort-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  background: #0b0b0b;
+  border: 1px solid var(--border-hi);
+  border-radius: 12px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.85);
+  z-index: 25;
+  animation: dropdown-in .16s var(--ease);
+}
+
+@keyframes dropdown-in {
+  from { opacity: 0; transform: translate3d(0, -6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.sort-dropdown-item {
+  appearance: none;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--fg-soft);
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  transition: background .14s, color .14s;
+}
+
+.sort-dropdown-item:active {
+  background: var(--surface-hi);
+}
+
+.sort-dropdown-item.is-selected {
+  background: var(--surface-2);
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.sort-rev-btn {
+  appearance: none;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  padding: 0;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  line-height: 0;
+  transition: background .18s, color .18s, border-color .18s, transform .15s var(--ease);
+}
+
+.sort-rev-btn.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.sort-rev-btn:active {
+  transform: scale(.9);
+}
+
+/* Компактный список треков */
 .list {
   display: flex;
   flex-direction: column;
@@ -651,7 +828,7 @@ input[type="search"]::-webkit-search-decoration {
   flex: 0 0 auto;
 }
 
-/* Кнопки (обычные и без обводки) */
+/* Кнопки */
 .btn {
   appearance: none;
   background: var(--surface);
@@ -687,7 +864,12 @@ input[type="search"]::-webkit-search-decoration {
   transform: scale(.95);
 }
 
-/* Кнопка скачивания без обводки и фона, идеально отцентрованная */
+.btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Кнопка скачивания без обводки и фона */
 .dl-icon-btn {
   appearance: none;
   width: 34px;
@@ -716,28 +898,35 @@ input[type="search"]::-webkit-search-decoration {
   pointer-events: none;
 }
 
-.play-circle-btn {
+/* Унифицированная кнопка Play — точно как в мини-проигрывателе */
+.play-uni-btn {
   appearance: none;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #ffffff;
-  color: #000000;
+  background: transparent;
+  color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   line-height: 0;
-  transition: transform .15s var(--ease);
+  transition: transform .15s var(--ease), opacity .15s;
 }
 
-.play-circle-btn:active {
-  transform: scale(.88);
+.play-uni-btn:active {
+  transform: scale(.84);
+  opacity: 0.7;
 }
 
-/* Плашка фоновой загрузки: без паузы/крестика, раскрывается на 30%, живёт над открытыми шторками */
+.play-uni-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Плашка фоновой загрузки */
 .dl-bar {
   position: relative;
   flex: 0 0 auto;
@@ -823,6 +1012,10 @@ input[type="search"]::-webkit-search-decoration {
   background: #181818;
 }
 
+.mini-dock.has-track .mini-progress-track {
+  background: var(--muted);
+}
+
 .mini-progress-fill {
   height: 100%;
   width: 0%;
@@ -877,7 +1070,7 @@ input[type="search"]::-webkit-search-decoration {
 
 .mini-sub.is-error,
 .sheet-sub.is-error {
-  color: var(--danger);
+  color: var(--fg-soft);
 }
 
 .mini-actions {
@@ -908,7 +1101,7 @@ input[type="search"]::-webkit-search-decoration {
   transform: scale(.84);
 }
 
-/* Затемнение под шторками */
+/* Затемнение под шторками (без блюра) */
 .sheet-backdrop {
   position: fixed;
   inset: 0;
@@ -922,7 +1115,7 @@ input[type="search"]::-webkit-search-decoration {
   opacity: 1;
 }
 
-/* Выдвижная 30%-панель плеера: без обводок и серости, с напуском 72px вниз за экран */
+/* Выдвижная 30%-панель плеера */
 .player-sheet {
   position: fixed;
   left: 0;
@@ -1049,7 +1242,7 @@ input[type="search"]::-webkit-search-decoration {
   color: #ffffff;
 }
 
-/* Волновая полоса прокрутки: без рамок и серого фона */
+/* Волновая полоса прокрутки: 50 столбиков, непроигранная часть в цвет автора, игла +1px с каждой стороны */
 .wave-capsule {
   background: transparent;
   border: 0;
@@ -1063,30 +1256,40 @@ input[type="search"]::-webkit-search-decoration {
 
 .wave-track {
   position: relative;
-  height: 34px;
+  height: 36px;
   width: 100%;
-  display: flex;
-  align-items: center;
 }
 
 .wave-bars {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 1px;
+  bottom: 1px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 2px;
+  pointer-events: none;
 }
 
 .wave-bar {
   flex: 1 1 0;
   border-radius: 999px;
-  background: #2b2b2b;
   min-height: 4px;
   transition: height .22s var(--ease);
 }
 
-.wave-bar.is-played {
+.wave-bars--bg .wave-bar {
+  background: var(--muted);
+}
+
+.wave-bars--fg {
+  clip-path: inset(0 100% 0 0);
+  will-change: clip-path;
+}
+
+.wave-bars--fg .wave-bar {
   background: #ffffff;
 }
 
@@ -1095,8 +1298,8 @@ input[type="search"]::-webkit-search-decoration {
   top: 0;
   bottom: 0;
   left: 0%;
-  width: 2.5px;
-  margin-left: -1.25px;
+  width: 2px;
+  margin-left: -1px;
   border-radius: 999px;
   background: #ffffff;
   pointer-events: none;
@@ -1116,7 +1319,7 @@ input[type="search"]::-webkit-search-decoration {
   letter-spacing: 0.02em;
 }
 
-/* Нижний ряд доп-кнопок 30%-панели — все справа, без рамок и серости */
+/* Нижний ряд доп-кнопок 30%-панели */
 .sheet-foot {
   display: flex;
   align-items: center;
@@ -1152,7 +1355,7 @@ input[type="search"]::-webkit-search-decoration {
   transform: scale(.85);
 }
 
-/* Высокие шторки: очередь и текст песни (с напуском вниз) */
+/* Высокие шторки: очередь и текст песни */
 .tall-sheet {
   position: fixed;
   left: 0;
@@ -1219,7 +1422,7 @@ input[type="search"]::-webkit-search-decoration {
   gap: 2px;
 }
 
-/* Текст песни (в духе Aurora, чистый монохром) */
+/* Текст песни */
 .lyrics-body {
   padding: 18px 20px 44px;
   gap: 12px;
@@ -1252,7 +1455,7 @@ input[type="search"]::-webkit-search-decoration {
   color: #3c3c3c;
 }
 
-/* 30%-шторка загрузок (раскрывается поверх плеера / очереди) */
+/* 30%-шторка загрузок */
 .dl-sheet {
   position: fixed;
   left: 0;
@@ -1345,35 +1548,4 @@ input[type="search"]::-webkit-search-decoration {
   min-width: 34px;
   text-align: right;
   font-variant-numeric: tabular-nums;
-}
-
-/* Цветной зум обложки по 3-секундному зажатию */
-.cover-zoom-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  background: rgba(0, 0, 0, 0);
-  transition: background .34s var(--ease);
-  touch-action: none;
-}
-
-.cover-zoom-overlay.is-open {
-  background: rgba(0, 0, 0, 0.86);
-}
-
-.cover-zoom-img {
-  position: fixed;
-  object-fit: cover;
-  background: #000000;
-  filter: grayscale(1) contrast(1.2);
-  border-radius: 10px;
-  transition: left .36s var(--ease), top .36s var(--ease), width .36s var(--ease), height .36s var(--ease),
-    border-radius .36s var(--ease), filter .42s var(--ease), box-shadow .36s var(--ease);
-  will-change: left, top, width, height, filter;
-}
-
-.cover-zoom-overlay.is-open .cover-zoom-img {
-  filter: none;
-  border-radius: 18px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85);
 }

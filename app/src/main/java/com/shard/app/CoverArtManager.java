@@ -85,7 +85,7 @@ public final class CoverArtManager {
         Canvas canvas = new Canvas(bmp);
         canvas.drawColor(Color.BLACK);
 
-        final int fgColor = Color.rgb(142, 142, 142);
+        final int fgColor = Color.rgb(124, 124, 124);
 
         // Одна внешняя линия обводки по периметру в цвет символа
         float strokeW = Math.max(2f, size * 0.024f);
@@ -458,3 +458,4 @@ public final class CoverArtManager {
         return sq;
     }
 }
+

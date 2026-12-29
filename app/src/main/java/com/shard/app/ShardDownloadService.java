@@ -96,8 +96,9 @@ public class ShardDownloadService extends Service {
             synchronized (LOCK) {
                 JSONObject o = new JSONObject();
                 int pending = queue.size() + (activeItem != null ? 1 : 0);
-                o.put("isVisible", pending > 0 || running || !note.isEmpty());
-                o.put("running", running);
+                boolean vis = pending > 0 || !note.isEmpty();
+                o.put("isVisible", vis);
+                o.put("running", running && pending > 0);
                 o.put("paused", paused);
                 o.put("activeTitle", activeItem != null
                         ? (activeItem.attempts > 0 ? ("Повтор: " + activeItem.title) : activeItem.title)
@@ -131,7 +132,7 @@ public class ShardDownloadService extends Service {
                     it.put("artist", qi.artist);
                     it.put("thumb", qi.thumb);
                     it.put("progress", 0);
-                    it.put("state", "queued");
+                    it.put("state", paused ? "paused" : "queued");
                     items.put(it);
                 }
                 o.put("items", items);
@@ -164,6 +165,17 @@ public class ShardDownloadService extends Service {
         }
     }
 
+    private void abortActiveHttp() {
+        Call c = activeCall.getAndSet(null);
+        if (c != null) {
+            try {
+                c.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        ShardYtEngine.getInstance().cancelDownloadCalls();
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || intent.getAction() == null) return START_NOT_STICKY;
@@ -178,6 +190,7 @@ public class ShardDownloadService extends Service {
             ensureWorkerRunning();
         } else if (ACTION_TOGGLE_PAUSE.equals(action)) {
             boolean resume = false;
+            boolean shouldAbort = false;
             synchronized (LOCK) {
                 if (paused) {
                     paused = false;
@@ -186,7 +199,11 @@ public class ShardDownloadService extends Service {
                 } else {
                     paused = true;
                     note = "На паузе";
+                    shouldAbort = (activeItem != null || running);
                 }
+            }
+            if (shouldAbort) {
+                abortActiveHttp();
             }
             if (resume) {
                 startForegroundSafe();
@@ -198,28 +215,20 @@ public class ShardDownloadService extends Service {
             notifyState();
         } else if (ACTION_CANCEL.equals(action)) {
             gen.incrementAndGet();
-            Call c = activeCall.getAndSet(null);
-            if (c != null) {
-                try {
-                    c.cancel();
-                } catch (Exception ignored) {
-                }
-            }
+            abortActiveHttp();
             boolean stillRunning;
             synchronized (LOCK) {
                 queue.clear();
                 queuedIds.clear();
+                activeItem = null;
+                activeProgress = 0;
+                total = 0;
+                done = 0;
+                failed = 0;
                 paused = false;
                 note = "";
                 lastError = "";
-                activeProgress = 0;
                 stillRunning = running;
-                if (!stillRunning) {
-                    activeItem = null;
-                    total = 0;
-                    done = 0;
-                    failed = 0;
-                }
             }
             releaseLocks();
             stopForegroundAndClear();
@@ -291,10 +300,12 @@ public class ShardDownloadService extends Service {
 
     private void runLoop() {
         boolean restartAfterFinally = false;
+        int lastGen = gen.get();
         try {
             while (true) {
                 QueueItem item;
                 int myGen = gen.get();
+                lastGen = myGen;
                 synchronized (LOCK) {
                     if (paused || queue.isEmpty()) {
                         activeItem = null;
@@ -312,7 +323,7 @@ public class ShardDownloadService extends Service {
                 updateNotification(true);
                 notifyState();
 
-                long nextDelayMs = 1100L;
+                long nextDelayMs = 900L;
                 try {
                     JSONObject trackJson = ShardYtEngine.getInstance().downloadAndPublish(
                             getApplicationContext(),
@@ -323,13 +334,18 @@ public class ShardDownloadService extends Service {
                             item.thumb,
                             item.duration,
                             item.attempts > 0,
-                            () -> gen.get() != myGen,
+                            () -> gen.get() != myGen || paused,
                             activeCall,
                             pct -> {
-                                activeProgress = pct;
-                                notifyState();
+                                if (gen.get() == myGen && !paused) {
+                                    activeProgress = pct;
+                                    notifyState();
+                                }
                             }
                     );
+                    if (gen.get() != myGen) {
+                        continue;
+                    }
                     synchronized (LOCK) {
                         queuedIds.remove(item.remoteId);
                         done++;
@@ -348,7 +364,13 @@ public class ShardDownloadService extends Service {
                     ShardYtEngine.getInstance().evictStreamCache(item.remoteId);
 
                     synchronized (LOCK) {
-                        if ("CANCELLED".equals(msg) || gen.get() != myGen) {
+                        if (gen.get() != myGen) {
+                            nextDelayMs = 0L;
+                        } else if (paused) {
+                            // Возвращаем прерванный паузой трек в начало очереди, чтобы продолжить с него
+                            queue.addFirst(item);
+                            nextDelayMs = 0L;
+                        } else if ("CANCELLED".equals(msg)) {
                             queuedIds.remove(item.remoteId);
                             nextDelayMs = 0L;
                         } else if (item.attempts + 1 < MAX_ATTEMPTS) {
@@ -364,11 +386,16 @@ public class ShardDownloadService extends Service {
                     }
                 } finally {
                     synchronized (LOCK) {
-                        activeItem = null;
-                        activeProgress = 0;
+                        if (gen.get() == myGen) {
+                            activeItem = null;
+                            activeProgress = 0;
+                        }
                     }
                     notifyState();
                 }
+
+                if (gen.get() != myGen) break;
+                if (paused) break;
 
                 if (nextDelayMs > 0) {
                     boolean hasMore;
@@ -377,7 +404,7 @@ public class ShardDownloadService extends Service {
                     }
                     if (hasMore && !sleepCancellable(nextDelayMs, myGen)) {
                         synchronized (LOCK) {
-                            if (paused || queue.isEmpty()) break;
+                            if (paused || queue.isEmpty() || gen.get() != myGen) break;
                         }
                         continue;
                     }
@@ -385,6 +412,7 @@ public class ShardDownloadService extends Service {
             }
         } finally {
             boolean stayPaused = false;
+            boolean wasCancelled = (gen.get() != lastGen);
             synchronized (LOCK) {
                 if (!paused && !queue.isEmpty()) {
                     running = true;
@@ -403,7 +431,7 @@ public class ShardDownloadService extends Service {
                         failed = 0;
                         paused = false;
                         queuedIds.clear();
-                        note = failCnt > 0
+                        note = (!wasCancelled && failCnt > 0)
                                 ? ("Ошибок: " + failCnt + (okCnt > 0 ? (", ок: " + okCnt) : "") + " (" + err + ")")
                                 : "";
                     }
@@ -517,12 +545,12 @@ public class ShardDownloadService extends Service {
             curDone = done;
             curTotal = Math.max(total, 1);
             isPaused = paused;
-            int step = Math.min(curDone + (activeItem != null ? 1 : 0), curTotal);
             titleText = isPaused
                     ? ("Загрузка на паузе (" + curDone + "/" + curTotal + ")")
-                    : ("Загрузка " + step + "/" + curTotal);
-            sub = activeItem != null
-                    ? (activeItem.attempts > 0 ? ("Повтор: " + activeItem.title) : activeItem.title)
+                    : ("Загрузка " + curDone + "/" + curTotal);
+            QueueItem display = activeItem != null ? activeItem : queue.peekFirst();
+            sub = display != null
+                    ? (display.attempts > 0 ? ("Повтор: " + display.title) : display.title)
                     : "Music/shard";
         }
 

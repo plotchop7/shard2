@@ -100,6 +100,11 @@
       return fetchLocalJson(`/ytartist?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}&source=${encodeURIComponent(source)}`, 35000);
     },
 
+    async nativeYtArtistMore(token) {
+      if (!isLocalAndroidHost() || !token) return { albums: [], nextToken: null };
+      return fetchLocalJson(`/ytartistmore?token=${encodeURIComponent(token)}`, 35000);
+    },
+
     async fetchTrackPeaks(mediaId) {
       if (!isLocalAndroidHost() || !(Number(mediaId) > 0)) return null;
       try {
@@ -235,6 +240,20 @@
       }
     },
 
+    cancelNativeLoading() {
+      if (global.ShardNative && typeof global.ShardNative.cancelLoading === 'function') {
+        global.ShardNative.cancelLoading();
+      } else if (global.ShardNative && typeof global.ShardNative.setPlaying === 'function') {
+        global.ShardNative.setPlaying(false);
+      }
+    },
+
+    setSystemBarsInverted(inverted) {
+      if (global.ShardNative && typeof global.ShardNative.setSystemBarsInverted === 'function') {
+        try { global.ShardNative.setSystemBarsInverted(Boolean(inverted)); } catch (_) {}
+      }
+    },
+
     nextNative() {
       if (global.ShardNative && typeof global.ShardNative.nextTrack === 'function') {
         global.ShardNative.nextTrack();
@@ -274,3 +293,4 @@
 
   Shard.Bridge = Bridge;
 })(window);
+

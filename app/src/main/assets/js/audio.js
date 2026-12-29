@@ -121,9 +121,18 @@
       Shard.Bridge.setNativePlaying(false);
     },
 
+    cancelLoading() {
+      snap.isLoading = false;
+      snap.isPlaying = false;
+      snap.error = '';
+      Shard.Bridge.cancelNativeLoading();
+      emit('state', { ...snap });
+    },
+
     togglePlay() {
       Shard.Bridge.haptic(1);
-      if (snap.isPlaying) this.pause();
+      if (snap.isLoading) this.cancelLoading();
+      else if (snap.isPlaying) this.pause();
       else this.play();
     },
 
@@ -167,3 +176,4 @@
 
   Shard.Audio = AudioEngine;
 })(window);
+

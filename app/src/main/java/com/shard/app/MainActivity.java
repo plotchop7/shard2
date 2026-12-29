@@ -164,27 +164,37 @@ public class MainActivity extends Activity {
     }
 
     private void setupSystemBars() {
+        applySystemBarsInverted(false);
+    }
+
+    private void applySystemBarsInverted(boolean inverted) {
         try {
             Window window = getWindow();
-            window.setBackgroundDrawableResource(android.R.color.black);
-            window.setStatusBarColor(Color.BLACK);
-            window.setNavigationBarColor(Color.BLACK);
+            int bg = inverted ? Color.WHITE : Color.BLACK;
+            window.setBackgroundDrawableResource(inverted ? android.R.color.white : android.R.color.black);
+            window.setStatusBarColor(bg);
+            window.setNavigationBarColor(bg);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 window.setDecorFitsSystemWindows(true);
                 WindowInsetsController controller = window.getInsetsController();
                 if (controller != null) {
-                    controller.setSystemBarsAppearance(
-                            0,
-                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                    );
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(inverted ? mask : 0, mask);
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 View decor = window.getDecorView();
                 int flags = decor.getSystemUiVisibility();
-                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                if (inverted) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                } else {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
                 }
                 decor.setSystemUiVisibility(flags);
             }
@@ -541,6 +551,9 @@ public class MainActivity extends Activity {
                     if (id == null || id.trim().isEmpty()) return errorJson(400, "Пустой ID автора");
                     return jsonResponse(200, ShardYtEngine.getInstance().fetchArtist(id, uri.getQueryParameter("name"), src).toString());
                 }
+                if (path.equals("/ytartistmore")) {
+                    return jsonResponse(200, ShardYtEngine.getInstance().fetchArtistMoreAlbums(uri.getQueryParameter("token")).toString());
+                }
             } catch (Throwable t) {
                 return errorJson(502, ShardYtEngine.safeMsg(t));
             }
@@ -647,6 +660,18 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void cancelLoading() {
+            Intent i = new Intent(MainActivity.this, ShardPlaybackService.class)
+                    .setAction(ShardPlaybackService.ACTION_CANCEL_LOAD);
+            startServiceSafe(i, false);
+        }
+
+        @JavascriptInterface
+        public void setSystemBarsInverted(boolean inverted) {
+            mainHandler.post(() -> applySystemBarsInverted(inverted));
+        }
+
+        @JavascriptInterface
         public void nextTrack() {
             Intent i = new Intent(MainActivity.this, ShardPlaybackService.class)
                     .setAction(ShardPlaybackService.ACTION_NEXT);
@@ -695,3 +720,4 @@ public class MainActivity extends Activity {
         }
     }
 }
+

@@ -3,26 +3,28 @@
   const Shard = (global.Shard = global.Shard || {});
 
   const SORT_OPTIONS = [
-    ['added_desc', 'Новые сверху'],
-    ['added_asc', 'Старые сверху'],
-    ['title_asc', 'Название (А → Я)'],
-    ['title_desc', 'Название (Я → А)'],
-    ['artist_asc', 'Исполнитель (А → Я)'],
-    ['artist_desc', 'Исполнитель (Я → А)'],
-    ['dur_asc', 'Короткие → Длинные'],
-    ['dur_desc', 'Длинные → Короткие'],
-    ['size_desc', 'Размер (больше → меньше)'],
+    ['added', 'По дате'],
+    ['title', 'Название'],
+    ['artist', 'Исполнитель'],
+    ['albums', 'Альбомы (А → Я)'],
+    ['dur', 'Длительность'],
+    ['size', 'Размер'],
     ['random', 'Вперемешку']
   ];
 
   const SOURCE_ORDER = ['ytm', 'yt', 'local'];
   const SOURCE_LABEL = { ytm: 'ytm', yt: 'yt', local: 'loc' };
-  const WAVE_COUNT = 52;
+  const SEARCH_TABS = ['tracks', 'albums', 'artists'];
+  const SEARCH_TAB_LABELS = { tracks: 'Треки', albums: 'Альбомы', artists: 'Авторы' };
+  const WAVE_COUNT = 50;
 
+  const SVG_PLAY_PATH = '<path d="M8 5.4a1 1 0 0 1 1.52-.85l10.2 6.6a1 1 0 0 1 0 1.7l-10.2 6.6A1 1 0 0 1 8 18.6V5.4z"></path>';
   const SVG_DL_BOLD = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v12.5"></path><polyline points="6.5 10.8 12 16.3 17.5 10.8"></polyline><line x1="4.5" y1="20.5" x2="19.5" y2="20.5"></line></svg>';
-  const SVG_PLAY_SM = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M7.5 4.8a1 1 0 0 1 1.54-.84l11.2 7.2a1 1 0 0 1 0 1.68l-11.2 7.2A1 1 0 0 1 7.5 19.2V4.8z"></path></svg>';
-  const SVG_PLAY_MD = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M7.5 4.8a1 1 0 0 1 1.54-.84l11.2 7.2a1 1 0 0 1 0 1.68l-11.2 7.2A1 1 0 0 1 7.5 19.2V4.8z"></path></svg>';
+  const SVG_PLAY_SM = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">${SVG_PLAY_PATH}</svg>`;
+  const SVG_PLAY_UNI = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">${SVG_PLAY_PATH}</svg>`;
   const SVG_DOTS = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="18" cy="12" r="2"></circle></svg>';
+  const SVG_CHEVRON = '<svg class="sort-dropdown-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+  const SVG_SORT_REV = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14"></path><polyline points="4.5 8.5 8 5 11.5 8.5"></polyline><path d="M16 19V5"></path><polyline points="12.5 15.5 16 19 19.5 15.5"></polyline></svg>';
 
   const peaksCache = new Map();
   const lyricsCache = new Map();
@@ -33,9 +35,11 @@
     plQuery: '',
     plSearchMode: false,
     plRandomSeed: 1,
+    sortMenuOpen: false,
     isSeeking: false,
     seekRatioPreview: 0,
     libraryError: '',
+    inlineSearchOpen: false,
     searchOpen: false,
     searchTab: 'tracks',
     searchQuery: '',
@@ -43,7 +47,6 @@
     searchLoading: false,
     searchLoadingMore: false,
     searchError: '',
-    searchTopAlbums: [],
     searchResults: [],
     searchNextPage: null,
     searchReqId: 0,
@@ -53,8 +56,7 @@
     queueOpen: false,
     lyricsOpen: false,
     dlSheetOpen: false,
-    coverZoomOpen: false,
-    coverZoomOriginRect: null,
+    inverted: false,
     waveTrackId: null,
     lastCoverUrl: '',
     backdropTimer: null,
@@ -92,6 +94,29 @@
     return parts.join(' · ');
   }
 
+  function focusInputAtEnd(inp) {
+    if (!inp) return;
+    inp.focus();
+    const moveEnd = () => {
+      try {
+        const len = inp.value.length;
+        inp.setSelectionRange(len, len);
+        inp.scrollLeft = inp.scrollWidth;
+      } catch (_) {}
+    };
+    moveEnd();
+    requestAnimationFrame(moveEnd);
+  }
+
+  function parkCursorAtEnd(inp) {
+    if (!inp) return;
+    try {
+      const len = inp.value.length;
+      inp.setSelectionRange(len, len);
+      inp.scrollLeft = inp.scrollWidth;
+    } catch (_) {}
+  }
+
   function searchIconSvg(asCross) {
     return asCross
       ? '<path d="m6 6 12 12M18 6 6 18"></path>'
@@ -105,7 +130,7 @@
     if (isPlaying) {
       return '<rect x="6" y="5" width="4" height="14" rx="1.2"></rect><rect x="14" y="5" width="4" height="14" rx="1.2"></rect>';
     }
-    return '<path d="M8 5.4a1 1 0 0 1 1.52-.85l10.2 6.6a1 1 0 0 1 0 1.7l-10.2 6.6A1 1 0 0 1 8 18.6V5.4z"></path>';
+    return SVG_PLAY_PATH;
   }
 
   function repeatIconPaths(mode) {
@@ -116,9 +141,16 @@
     return base;
   }
 
+  function searchPlaceholderFor(source) {
+    if (source === 'local') return 'Поиск...';
+    return `${SEARCH_TAB_LABELS[ui.searchTab] || 'Поиск'}...`;
+  }
+
   function isEditingInput() {
     const el = document.activeElement;
-    if (!el || !dom.view || !dom.view.contains(el)) return false;
+    if (!el) return false;
+    if (el === dom.inputTopbarSearch) return true;
+    if (!dom.view || !dom.view.contains(el)) return false;
     return el.tagName === 'INPUT' || el.tagName === 'SELECT';
   }
 
@@ -127,6 +159,14 @@
     dom.view.classList.remove('anim-fwd', 'anim-back');
     void dom.view.offsetWidth;
     dom.view.classList.add(dir === 'back' ? 'anim-back' : 'anim-fwd');
+  }
+
+  function triggerSearchSlide(dir) {
+    const body = $('search-body');
+    if (!body || !dir) return;
+    body.classList.remove('anim-slide-left', 'anim-slide-right');
+    void body.offsetWidth;
+    body.classList.add(dir === 'left' ? 'anim-slide-left' : 'anim-slide-right');
   }
 
   function spinMainSearchIcon() {
@@ -141,8 +181,15 @@
     }, 460);
   }
 
+  function playAllStartIndex(st) {
+    return (st && st.playback && st.playback.shuffle) ? -1 : 0;
+  }
+
   function cacheDom() {
     dom.brandRefresh = $('brand-refresh');
+    dom.topbarSearchForm = $('topbar-search-form');
+    dom.inputTopbarSearch = $('input-topbar-search');
+    dom.btnTopbarSource = $('btn-topbar-source');
     dom.btnSearch = $('btn-search');
     dom.view = $('view-container');
 
@@ -181,7 +228,8 @@
 
     dom.waveCapsule = $('wave-capsule');
     dom.waveTrack = $('wave-track');
-    dom.waveBars = $('wave-bars');
+    dom.waveBarsBg = $('wave-bars-bg');
+    dom.waveBarsFg = $('wave-bars-fg');
     dom.waveCursor = $('wave-cursor');
     dom.timeCur = $('time-cur');
     dom.timeDur = $('time-dur');
@@ -200,12 +248,9 @@
     dom.lyricsHead = $('lyrics-head');
     dom.lyricsTitle = $('lyrics-title');
     dom.lyricsBody = $('lyrics-body');
-
-    dom.coverZoomOverlay = $('cover-zoom-overlay');
-    dom.coverZoomImg = $('cover-zoom-img');
   }
 
-  // --- РЕАЛЬНАЯ ВОЛНОВАЯ ПОЛОСА ПРОКРУТКИ ПО ГРОМКОСТИ ---
+  // --- РЕАЛЬНАЯ ВОЛНОВАЯ ПОЛОСА ПРОКРУТКИ (50 ПОЛОСОК, ДРОБНОЕ ЗАПОЛНЕНИЕ) ---
   function hashSeed(str) {
     let h = 2166136261 >>> 0;
     const s = String(str || 'shard');
@@ -218,7 +263,8 @@
 
   function makeFallbackPeaks(key) {
     let seed = hashSeed(key);
-    const arr = [];
+    const rawArr = [];
+    let maxVal = 0.001;
     for (let i = 0; i < WAVE_COUNT; i++) {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       const r1 = (seed & 0xFFFF) / 0xFFFF;
@@ -226,26 +272,30 @@
       const r2 = (seed & 0xFFFF) / 0xFFFF;
       const env = 0.45 + 0.55 * Math.sin((i / (WAVE_COUNT - 1)) * Math.PI);
       const raw = (0.18 + ((r1 + r2) * 0.5) * 0.82) * (0.55 + 0.45 * env);
-      arr.push(Math.max(16, Math.min(100, Math.round(raw * 100))));
+      rawArr.push(raw);
+      if (raw > maxVal) maxVal = raw;
     }
-    return arr;
+    return rawArr.map((v) => Math.max(16, Math.min(100, Math.round((v / maxVal) * 100))));
   }
 
   function applyWaveformHeights(heights) {
-    if (!dom.waveBars) return;
-    if (dom.waveBars.children.length !== WAVE_COUNT) {
-      dom.waveBars.innerHTML = heights.map((h) => `<span class="wave-bar" style="height:${h}%"></span>`).join('');
-    } else {
-      const bars = dom.waveBars.children;
-      for (let i = 0; i < WAVE_COUNT; i++) {
-        bars[i].style.height = `${heights[i] || 20}%`;
+    if (!dom.waveBarsBg || !dom.waveBarsFg) return;
+    const layers = [dom.waveBarsBg, dom.waveBarsFg];
+    layers.forEach((layer) => {
+      if (layer.children.length !== WAVE_COUNT) {
+        layer.innerHTML = heights.map((h) => `<span class="wave-bar" style="height:${h}%"></span>`).join('');
+      } else {
+        const bars = layer.children;
+        for (let i = 0; i < WAVE_COUNT; i++) {
+          bars[i].style.height = `${heights[i] || 20}%`;
+        }
       }
-    }
+    });
   }
 
   function loadWaveformForTrack(track) {
     const key = track ? String(track.id) : '__empty';
-    if (ui.waveTrackId === key && dom.waveBars.children.length === WAVE_COUNT) return;
+    if (ui.waveTrackId === key && dom.waveBarsBg.children.length === WAVE_COUNT) return;
     ui.waveTrackId = key;
 
     if (!track) {
@@ -259,7 +309,6 @@
       return;
     }
 
-    // Показываем ровную базу, пока нативный MediaCodec за ~150 мс считает реальную громкость
     applyWaveformHeights(makeFallbackPeaks(key));
 
     if (!track.isRemote && Number(track.mediaId) > 0) {
@@ -279,12 +328,7 @@
     const pct = clamped * 100;
     dom.miniProgressFill.style.width = `${pct}%`;
     dom.waveCursor.style.left = `${pct}%`;
-
-    const bars = dom.waveBars.children;
-    const activeCount = Math.floor(clamped * bars.length);
-    for (let i = 0; i < bars.length; i++) {
-      bars[i].classList.toggle('is-played', i < activeCount);
-    }
+    dom.waveBarsFg.style.clipPath = `inset(0 ${Math.max(0, 100 - pct)}% 0 0)`;
   }
 
   // --- СЛОИ ШТОРОК, BACKDROP И ПОЗИЦИЯ ПЛАШКИ ЗАГРУЗКИ ---
@@ -307,7 +351,6 @@
       }, 240);
     }
 
-    // Плашка загрузки всегда парит над мини-плеером или над очередью/текстом!
     dom.dlBar.classList.remove('is-elevated-player', 'is-elevated-tall');
     if (!ui.dlSheetOpen) {
       if (ui.queueOpen || ui.lyricsOpen) {
@@ -410,90 +453,37 @@
     syncSheetLayers();
   }
 
-  // --- 3-СЕКУНДНОЕ ЗАЖАТИЕ ОБЛОЖКИ: ЦВЕТНОЙ ЗУМ В ЦЕНТР ЭКРАНА ---
-  function openCoverZoom(sourceImgEl) {
-    const track = Shard.Store.getCurrentTrack();
-    if (!track || !sourceImgEl) return;
-    const rect = sourceImgEl.getBoundingClientRect();
-    if (!rect || rect.width <= 0) return;
-
-    ui.coverZoomOpen = true;
-    ui.coverZoomOriginRect = rect;
-    Shard.Bridge.haptic(2);
-
-    const hiResUrl = Shard.Bridge.coverUrlForTrack(track, 544);
-    dom.coverZoomImg.src = hiResUrl;
-
-    // Стартуем прямо с позиции обложки в мини-плеере (в ч/б)
-    dom.coverZoomOverlay.hidden = false;
-    dom.coverZoomOverlay.classList.remove('is-open');
-    dom.coverZoomImg.style.transition = 'none';
-    dom.coverZoomImg.style.left = `${rect.left}px`;
-    dom.coverZoomImg.style.top = `${rect.top}px`;
-    dom.coverZoomImg.style.width = `${rect.width}px`;
-    dom.coverZoomImg.style.height = `${rect.height}px`;
-    void dom.coverZoomImg.offsetWidth;
-
-    const targetSide = Math.min(Math.round(window.innerWidth * 0.78), 340);
-    const targetLeft = Math.round((window.innerWidth - targetSide) / 2);
-    const targetTop = Math.round((window.innerHeight - targetSide) / 2);
-
-    dom.coverZoomImg.style.transition = '';
-    requestAnimationFrame(() => {
-      dom.coverZoomOverlay.classList.add('is-open');
-      dom.coverZoomImg.style.left = `${targetLeft}px`;
-      dom.coverZoomImg.style.top = `${targetTop}px`;
-      dom.coverZoomImg.style.width = `${targetSide}px`;
-      dom.coverZoomImg.style.height = `${targetSide}px`;
-    });
+  // --- ВСТРОЕННЫЙ ПОИСК В ШАПКЕ ---
+  function hasExistingSearch() {
+    return Boolean(ui.searchResults.length > 0 || ui.remoteView || ui.searchMode);
   }
 
-  function closeCoverZoom() {
-    if (!ui.coverZoomOpen) return;
-    ui.coverZoomOpen = false;
-    Shard.Bridge.haptic(1);
-    const r = ui.coverZoomOriginRect;
-    dom.coverZoomOverlay.classList.remove('is-open');
-    if (r) {
-      dom.coverZoomImg.style.left = `${r.left}px`;
-      dom.coverZoomImg.style.top = `${r.top}px`;
-      dom.coverZoomImg.style.width = `${r.width}px`;
-      dom.coverZoomImg.style.height = `${r.height}px`;
-    }
-    setTimeout(() => {
-      if (!ui.coverZoomOpen) dom.coverZoomOverlay.hidden = true;
-    }, 360);
-  }
-
-  function attachCoverHold3s(imgEl) {
-    if (!imgEl) return;
-    let holdTimer = null;
-    let sx = 0, sy = 0;
-
-    const clearHold = () => {
-      if (holdTimer) {
-        clearTimeout(holdTimer);
-        holdTimer = null;
+  function syncTopbarSearchUi() {
+    const source = Shard.Store.getState().settings.searchSource || 'ytm';
+    dom.topbarSearchForm.hidden = !ui.inlineSearchOpen;
+    dom.btnSearch.classList.toggle('is-active', ui.searchOpen || ui.inlineSearchOpen);
+    if (ui.inlineSearchOpen) {
+      dom.btnTopbarSource.textContent = SOURCE_LABEL[source] || 'ytm';
+      dom.inputTopbarSearch.placeholder = searchPlaceholderFor(source);
+      if (dom.inputTopbarSearch.value !== ui.searchQuery && document.activeElement !== dom.inputTopbarSearch) {
+        dom.inputTopbarSearch.value = ui.searchQuery;
       }
-    };
+    }
+  }
 
-    imgEl.addEventListener('pointerdown', (e) => {
-      clearHold();
-      sx = e.clientX;
-      sy = e.clientY;
-      holdTimer = setTimeout(() => {
-        holdTimer = null;
-        openCoverZoom(imgEl);
-      }, 3000);
-    });
+  function openInlineSearch() {
+    ui.inlineSearchOpen = true;
+    ui.sortMenuOpen = false;
+    syncTopbarSearchUi();
+    focusInputAtEnd(dom.inputTopbarSearch);
+  }
 
-    imgEl.addEventListener('pointermove', (e) => {
-      if (!holdTimer) return;
-      if (Math.hypot(e.clientX - sx, e.clientY - sy) > 12) clearHold();
-    });
-    imgEl.addEventListener('pointerup', clearHold);
-    imgEl.addEventListener('pointercancel', clearHold);
-    imgEl.addEventListener('pointerleave', clearHold);
+  function closeInlineSearch(blurInput = true) {
+    if (!ui.inlineSearchOpen) return;
+    ui.inlineSearchOpen = false;
+    parkCursorAtEnd(dom.inputTopbarSearch);
+    if (blurInput) dom.inputTopbarSearch.blur();
+    syncTopbarSearchUi();
   }
 
   // --- ТЕКСТ ПЕСНИ (LYRICS) ---
@@ -651,10 +641,10 @@
       dom.dlPct.textContent = '';
       dom.dlFill.style.width = '100%';
     } else {
-      const step = Math.min(snap.done + (snap.activeTitle ? 1 : 0), Math.max(snap.total, 1));
+      const total = Math.max(snap.total, 1);
       dom.dlStatus.textContent = snap.paused
-        ? `Пауза · ${snap.done}/${snap.total}`
-        : `${step}/${snap.total}${snap.activeTitle ? ' · ' + snap.activeTitle : ''}`;
+        ? `Пауза · ${snap.done}/${total}`
+        : `${snap.done}/${total}${snap.activeTitle ? ' · ' + snap.activeTitle : ''}`;
       dom.dlPct.textContent = snap.paused ? '' : `${snap.activeProgress || 0}%`;
       const overallPct = snap.total > 0
         ? Math.round(((snap.done + (snap.activeProgress || 0) / 100) / snap.total) * 100)
@@ -674,7 +664,7 @@
 
     dom.btnDlToggle.hidden = (!snap.running && snap.pending === 0);
     dom.iconDlToggle.innerHTML = snap.paused
-      ? '<path d="M8 5.4a1 1 0 0 1 1.52-.85l10.2 6.6a1 1 0 0 1 0 1.7l-10.2 6.6A1 1 0 0 1 8 18.6V5.4z"></path>'
+      ? SVG_PLAY_PATH
       : '<rect x="6" y="5" width="4" height="14" rx="1.2"></rect><rect x="14" y="5" width="4" height="14" rx="1.2"></rect>';
 
     if (!snap.items || !snap.items.length) {
@@ -686,9 +676,9 @@
 
     dom.dlSheetList.innerHTML = snap.items.map((it) => {
       const cover = Shard.Bridge.coverUrlForThumb(it.thumb);
-      const isActive = it.state === 'active' || it.state === 'paused';
+      const isActive = it.state === 'active';
       const pct = isActive ? Math.max(0, Math.min(100, Number(it.progress) || 0)) : 0;
-      const pctLabel = it.state === 'paused' ? 'II' : (isActive ? `${pct}%` : '···');
+      const pctLabel = isActive ? `${pct}%` : (it.state === 'paused' ? '' : '···');
       return `
         <div class="dl-item">
           <img class="row-cover art-bw" src="${escapeHtml(cover)}" alt="" loading="lazy" decoding="async">
@@ -697,7 +687,7 @@
             <div class="row-sub">${escapeHtml(it.artist || '')}</div>
             ${isActive ? `<div class="dl-item-bar"><div class="dl-item-bar-fill" style="width:${pct}%"></div></div>` : ''}
           </div>
-          <div class="dl-item-pct">${pctLabel}</div>
+          ${pctLabel ? `<div class="dl-item-pct">${pctLabel}</div>` : ''}
         </div>
       `;
     }).join('');
@@ -710,6 +700,7 @@
     const snap = Shard.Audio.getSnapshot();
     const isErr = Boolean(snap.error);
 
+    dom.miniPlayer.classList.toggle('has-track', Boolean(track));
     dom.miniSub.classList.toggle('is-error', isErr);
     dom.sheetSub.classList.toggle('is-error', isErr);
 
@@ -809,7 +800,7 @@
   }
 
   // --- СОРТИРОВКА И ФИЛЬТРАЦИЯ ПЛЕЙЛИСТА ---
-  function getSortedPlaylistIds(pl, st) {
+  function getFilteredPlaylistIds(pl, st) {
     let ids = pl.trackIds.filter((id) => Boolean(st.tracks[id]));
     const q = ui.plQuery.trim().toLowerCase();
     if (q) {
@@ -820,12 +811,60 @@
           || (t.album && t.album.toLowerCase().includes(q));
       });
     }
-    const mode = st.settings.playlistSort || 'added_desc';
+    return ids;
+  }
+
+  function getPlaylistAlbumsLayout(pl, st) {
+    const ids = getFilteredPlaylistIds(pl, st);
+    const rev = Boolean(st.settings.playlistSortRev);
+    const map = new Map();
+    const looseIds = [];
+
+    ids.forEach((id) => {
+      const t = st.tracks[id];
+      const albName = t && t.album ? t.album.trim() : '';
+      if (!albName) {
+        looseIds.push(id);
+        return;
+      }
+      const key = albName.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          name: albName,
+          artist: t.artist || '',
+          sampleTrack: t,
+          trackIds: []
+        });
+      }
+      map.get(key).trackIds.push(id);
+    });
+
+    const dir = rev ? -1 : 1;
+    const albums = Array.from(map.values()).sort((a, b) => dir * a.name.localeCompare(b.name, 'ru'));
+    looseIds.sort((aId, bId) => dir * st.tracks[aId].title.localeCompare(st.tracks[bId].title, 'ru'));
+
+    const allOrderedIds = [];
+    albums.forEach((a) => {
+      a.trackIds.forEach((id) => allOrderedIds.push(id));
+    });
+    looseIds.forEach((id) => allOrderedIds.push(id));
+
+    return { albums, looseIds, allOrderedIds };
+  }
+
+  function getSortedPlaylistIds(pl, st) {
+    const mode = st.settings.playlistSort || 'added';
+    const rev = Boolean(st.settings.playlistSortRev);
+    if (mode === 'albums') {
+      return getPlaylistAlbumsLayout(pl, st).allOrderedIds;
+    }
+
+    const ids = getFilteredPlaylistIds(pl, st);
     if (mode === 'random') {
       const copy = ids.slice();
-      let seed = ui.plRandomSeed;
+      let seed = ui.plRandomSeed ^ (rev ? 0x9e3779b9 : 0);
       for (let i = copy.length - 1; i > 0; i--) {
-        seed = (seed * 1664525 + 1013904223) >>> 0;
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
         const j = seed % (i + 1);
         const tmp = copy[i];
         copy[i] = copy[j];
@@ -833,22 +872,37 @@
       }
       return copy;
     }
+
+    const dir = rev ? -1 : 1;
     return ids.slice().sort((aId, bId) => {
       const a = st.tracks[aId];
       const b = st.tracks[bId];
+      let cmp = 0;
       switch (mode) {
-        case 'added_asc': return (a.addedAt || 0) - (b.addedAt || 0);
-        case 'title_asc': return a.title.localeCompare(b.title, 'ru');
-        case 'title_desc': return b.title.localeCompare(a.title, 'ru');
-        case 'artist_asc': return a.artist.localeCompare(b.artist, 'ru') || a.title.localeCompare(b.title, 'ru');
-        case 'artist_desc': return b.artist.localeCompare(a.artist, 'ru') || a.title.localeCompare(b.title, 'ru');
-        case 'dur_asc': return (a.duration || 0) - (b.duration || 0);
-        case 'dur_desc': return (b.duration || 0) - (a.duration || 0);
-        case 'size_desc': return (b.size || 0) - (a.size || 0);
-        case 'added_desc':
-        default: return (b.addedAt || 0) - (a.addedAt || 0);
+        case 'title':
+          cmp = a.title.localeCompare(b.title, 'ru');
+          break;
+        case 'artist':
+          cmp = a.artist.localeCompare(b.artist, 'ru') || a.title.localeCompare(b.title, 'ru');
+          break;
+        case 'dur':
+          cmp = (a.duration || 0) - (b.duration || 0);
+          break;
+        case 'size':
+          cmp = (b.size || 0) - (a.size || 0);
+          break;
+        case 'added':
+        default:
+          cmp = (b.addedAt || 0) - (a.addedAt || 0);
+          break;
       }
+      return cmp * dir;
     });
+  }
+
+  function getSortLabel(mode) {
+    const found = SORT_OPTIONS.find(([val]) => val === mode);
+    return found ? found[1] : 'По дате';
   }
 
   function buildTrackRow(t, idx, curId, action) {
@@ -890,7 +944,7 @@
                 <span class="pl-card-count">${pl.trackIds.length} тр.</span>
                 <div class="pl-card-btns">
                   <button class="pl-mini-btn" data-action="play-pl-shuffle" data-pl="${encodeURIComponent(pl.name)}" aria-label="Вперемешку">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
                       <polyline points="16 3 21 3 21 8"></polyline>
                       <line x1="4" y1="20" x2="21" y2="3"></line>
                       <polyline points="21 16 21 21 16 21"></polyline>
@@ -916,7 +970,50 @@
     dom.view.innerHTML = `${stripHtml}${listHtml}`;
   }
 
-  // --- ЭКРАН ПЛЕЙЛИСТА (без кнопки назад, вместо Играть — стрелка Play) ---
+  // --- ЭКРАН ПЛЕЙЛИСТА (КАСТОМНЫЙ ВЫПАДАЮЩИЙ СПИСОК + РЕВЕРС + АЛЬБОМЫ А-Я) ---
+  function buildPlaylistContentHtml(pl, st) {
+    const mode = st.settings.playlistSort || 'added';
+    const curId = st.playback.currentTrackId;
+    const hasQuery = Boolean(ui.plQuery.trim());
+
+    if (mode === 'albums') {
+      const { albums, looseIds } = getPlaylistAlbumsLayout(pl, st);
+      if (!albums.length && !looseIds.length) {
+        return `<div class="empty-note">${hasQuery ? 'Ничего не найдено' : ''}</div>`;
+      }
+      const albHtml = albums.length
+        ? `<div class="list">${albums.map((alb, aIdx) => {
+            const cover = Shard.Bridge.coverUrlForTrack(alb.sampleTrack);
+            return `
+              <div class="track-row track-row--featured">
+                <img class="row-cover row-cover--lg art-bw" src="${escapeHtml(cover)}" alt="" loading="lazy" decoding="async" data-action="open-pl-album" data-idx="${aIdx}">
+                <div class="row-main" data-action="open-pl-album" data-idx="${aIdx}">
+                  <div class="row-title">${escapeHtml(alb.name)}</div>
+                  <div class="row-sub">${escapeHtml(alb.artist ? `${alb.artist} · ${alb.trackIds.length} тр.` : `${alb.trackIds.length} тр.`)}</div>
+                </div>
+                <div class="row-tools">
+                  <button class="play-uni-btn" data-action="play-pl-album-quick" data-idx="${aIdx}" aria-label="Играть">${SVG_PLAY_UNI}</button>
+                </div>
+              </div>
+            `;
+          }).join('')}</div>`
+        : '';
+
+      const offset = albums.reduce((sum, a) => sum + a.trackIds.length, 0);
+      const looseHtml = looseIds.length
+        ? `${albums.length ? `<div class="sub-heading">Треки (${looseIds.length})</div>` : ''}<div class="list">${looseIds.map((id, i) => buildTrackRow(st.tracks[id], offset + i, curId, 'play-pl-track')).join('')}</div>`
+        : '';
+
+      return `${albHtml}${looseHtml}`;
+    }
+
+    const ids = getSortedPlaylistIds(pl, st);
+    if (!ids.length) {
+      return `<div class="empty-note">${hasQuery ? 'Ничего не найдено' : ''}</div>`;
+    }
+    return `<div class="list">${ids.map((id, idx) => buildTrackRow(st.tracks[id], idx, curId, 'play-pl-track')).join('')}</div>`;
+  }
+
   function renderPlaylistView(st) {
     const pl = Shard.Store.getPlaylist(ui.openPlaylist);
     if (!pl) {
@@ -924,24 +1021,19 @@
       renderHomeView(st);
       return;
     }
-    const ids = getSortedPlaylistIds(pl, st);
-    const curId = st.playback.currentTrackId;
-    const sortVal = st.settings.playlistSort || 'added_desc';
+    const sortVal = st.settings.playlistSort || 'added';
+    const sortRev = Boolean(st.settings.playlistSortRev);
     const hasQuery = Boolean(ui.plQuery.trim());
     const asCross = ui.plSearchMode && hasQuery;
 
-    const optionsHtml = SORT_OPTIONS.map(([val, label]) =>
-      `<option value="${val}" ${val === sortVal ? 'selected' : ''}>${label}</option>`
+    const menuItemsHtml = SORT_OPTIONS.map(([val, label]) =>
+      `<button type="button" class="sort-dropdown-item ${val === sortVal ? 'is-selected' : ''}" data-action="pick-pl-sort" data-val="${val}"><span>${label}</span></button>`
     ).join('');
-
-    const listHtml = ids.length
-      ? `<div class="list" id="pl-track-list">${ids.map((id, idx) => buildTrackRow(st.tracks[id], idx, curId, 'play-pl-track')).join('')}</div>`
-      : `<div class="empty-note" id="pl-track-list">${hasQuery ? 'Ничего не найдено' : ''}</div>`;
 
     dom.view.innerHTML = `
       <div class="section-bar">
         <span class="section-title">${escapeHtml(pl.name)}</span>
-        <button class="play-circle-btn" data-action="play-pl-current" aria-label="Играть">${SVG_PLAY_MD}</button>
+        <button class="play-uni-btn" data-action="play-pl-current" aria-label="Играть">${SVG_PLAY_UNI}</button>
       </div>
       <form class="search-row" id="form-pl-search">
         <div class="searchbox">
@@ -952,18 +1044,58 @@
         </div>
       </form>
       <div class="sort-row">
-        <select class="sort-select" id="select-pl-sort">${optionsHtml}</select>
+        <div class="sort-dropdown ${ui.sortMenuOpen ? 'is-open' : ''}" id="pl-sort-dropdown">
+          <button type="button" class="sort-dropdown-btn" id="btn-sort-dropdown" data-action="toggle-sort-menu">
+            <span class="sort-dropdown-label" id="sort-dropdown-label">${escapeHtml(getSortLabel(sortVal))}</span>
+            ${SVG_CHEVRON}
+          </button>
+          <div class="sort-dropdown-menu" id="sort-dropdown-menu" ${ui.sortMenuOpen ? '' : 'hidden'}>
+            ${menuItemsHtml}
+          </div>
+        </div>
+        <button type="button" id="btn-sort-rev" class="sort-rev-btn ${sortRev ? 'is-active' : ''}" data-action="toggle-sort-rev" aria-label="Обратная сортировка">
+          ${SVG_SORT_REV}
+        </button>
       </div>
-      ${listHtml}
+      <div id="pl-track-list" class="search-body">${buildPlaylistContentHtml(pl, st)}</div>
     `;
   }
 
+  function updateSortControlsUi(st) {
+    const sortVal = st.settings.playlistSort || 'added';
+    const sortRev = Boolean(st.settings.playlistSortRev);
+    const dd = $('pl-sort-dropdown');
+    const menu = $('sort-dropdown-menu');
+    const lbl = $('sort-dropdown-label');
+    const revBtn = $('btn-sort-rev');
+    if (dd) dd.classList.toggle('is-open', ui.sortMenuOpen);
+    if (menu) {
+      menu.hidden = !ui.sortMenuOpen;
+      menu.querySelectorAll('.sort-dropdown-item').forEach((btn) => {
+        btn.classList.toggle('is-selected', btn.dataset.val === sortVal);
+      });
+    }
+    if (lbl) lbl.textContent = getSortLabel(sortVal);
+    if (revBtn) revBtn.classList.toggle('is-active', sortRev);
+  }
+
   // --- ЭКРАН ЛОКАЛЬНОГО АЛЬБОМА ---
+  function resolveOpenLocalAlbum(st) {
+    if (!ui.openLocalAlbum) return null;
+    if (typeof ui.openLocalAlbum === 'object' && Array.isArray(ui.openLocalAlbum.trackIds)) {
+      const validIds = ui.openLocalAlbum.trackIds.filter((id) => Boolean(st.tracks[id]));
+      if (!validIds.length) return null;
+      return { name: ui.openLocalAlbum.name, trackIds: validIds };
+    }
+    return Shard.Store.getLocalAlbum(String(ui.openLocalAlbum));
+  }
+
   function renderLocalAlbumView(st) {
-    const alb = Shard.Store.getLocalAlbum(ui.openLocalAlbum);
+    const alb = resolveOpenLocalAlbum(st);
     if (!alb) {
       ui.openLocalAlbum = null;
-      renderHomeView(st);
+      if (ui.openPlaylist) renderPlaylistView(st);
+      else renderHomeView(st);
       return;
     }
     const curId = st.playback.currentTrackId;
@@ -971,7 +1103,7 @@
     dom.view.innerHTML = `
       <div class="section-bar">
         <span class="section-title">${escapeHtml(alb.name)}</span>
-        <button class="play-circle-btn" data-action="play-local-alb-all" aria-label="Играть">${SVG_PLAY_MD}</button>
+        <button class="play-uni-btn" data-action="play-local-alb-all" aria-label="Играть">${SVG_PLAY_UNI}</button>
       </div>
       ${listHtml}
     `;
@@ -983,15 +1115,7 @@
     if (!pl) return;
     const container = $('pl-track-list');
     if (!container) return;
-    const ids = getSortedPlaylistIds(pl, st);
-    const curId = st.playback.currentTrackId;
-    if (ids.length) {
-      container.className = 'list';
-      container.innerHTML = ids.map((id, idx) => buildTrackRow(st.tracks[id], idx, curId, 'play-pl-track')).join('');
-    } else {
-      container.className = 'empty-note';
-      container.textContent = ui.plQuery.trim() ? 'Ничего не найдено' : '';
-    }
+    container.innerHTML = buildPlaylistContentHtml(pl, st);
   }
 
   function updatePlSearchBtn() {
@@ -1003,8 +1127,7 @@
     icon.innerHTML = searchIconSvg(ui.plSearchMode && has);
   }
 
-  // --- ЭКРАН ПОИСКА (YTM / YT / ЛОК) ---
-  // У скачанных треков галочки нет насовсем; у остальных — жирная стрелка скачивания без обводки
+  // --- ЭКРАН ПОИСКА (YTM / YT / ЛОК, СВАЙПЫ МЕЖДУ ТРЕКИ/АЛЬБОМЫ/АВТОРЫ) ---
   function dlButtonHtml(remoteId, actionAttr) {
     const status = Shard.Net.isQueuedOrSaved(remoteId);
     if (status === 'saved') return '';
@@ -1012,7 +1135,6 @@
     return `<button class="dl-icon-btn" ${actionAttr} aria-label="Скачать">${SVG_DL_BOLD}</button>`;
   }
 
-  // Локальный поиск: сортировка по позиции совпадения слева направо + совпавшие альбомы/плейлисты первыми
   function getLocalSearchMatches(st) {
     const q = ui.searchQuery.trim().toLowerCase();
     if (!q) return { albums: [], playlists: [], trackIds: [] };
@@ -1045,7 +1167,6 @@
       const pPl = scoreText(t.playlist);
       const bestPos = Math.min(pTitle, pArtist, pAlbum, pPl);
       if (bestPos < 999999) {
-        // При равной позиции слева направо — приоритет названию трека, затем исполнителю
         const fieldRank = bestPos === pTitle ? 0 : (bestPos === pArtist ? 1 : (bestPos === pAlbum ? 2 : 3));
         scoredTracks.push({ id, bestPos, fieldRank, title: t.title });
       }
@@ -1082,7 +1203,7 @@
                   <div class="row-sub">${escapeHtml(alb.artist ? `${alb.artist} · ${alb.trackIds.length} тр.` : `${alb.trackIds.length} тр.`)}</div>
                 </div>
                 <div class="row-tools">
-                  <button class="play-circle-btn" data-action="play-local-alb-quick" data-alb="${encodeURIComponent(alb.name)}" aria-label="Играть">${SVG_PLAY_MD}</button>
+                  <button class="play-uni-btn" data-action="play-local-alb-quick" data-alb="${encodeURIComponent(alb.name)}" aria-label="Играть">${SVG_PLAY_UNI}</button>
                 </div>
               </div>
             `;
@@ -1101,7 +1222,7 @@
                 <div class="row-sub">Плейлист · ${pl.trackIds.length} тр.</div>
               </div>
               <div class="row-tools">
-                <button class="play-circle-btn" data-action="play-pl-order" data-pl="${encodeURIComponent(pl.name)}" aria-label="Играть">${SVG_PLAY_MD}</button>
+                <button class="play-uni-btn" data-action="play-pl-order" data-pl="${encodeURIComponent(pl.name)}" aria-label="Играть">${SVG_PLAY_UNI}</button>
               </div>
             </div>
           `).join('')}
@@ -1116,49 +1237,21 @@
     return `${albHtml}${plHtml}${trHtml}`;
   }
 
-  function buildSearchSubtabsHtml(source) {
-    if (source === 'local') return '';
-    return `
-      <div class="subtabs">
-        <button type="button" class="subtab ${ui.searchTab === 'tracks' ? 'is-active' : ''}" data-action="search-tab" data-kind="tracks">Треки</button>
-        <button type="button" class="subtab ${ui.searchTab === 'albums' ? 'is-active' : ''}" data-action="search-tab" data-kind="albums">Альбомы</button>
-        <button type="button" class="subtab ${ui.searchTab === 'artists' ? 'is-active' : ''}" data-action="search-tab" data-kind="artists">Авторы</button>
-      </div>
-    `;
-  }
-
   function buildSearchBodyHtml(st, source) {
     if (source === 'local') {
       return `<div id="local-search-body">${buildLocalSearchBodyHtml(st)}</div>`;
     }
+    const tabName = SEARCH_TAB_LABELS[ui.searchTab] || 'Треки';
     if (ui.searchLoading) {
-      return `<div class="empty-note">...</div>`;
+      return `<div class="empty-note">${escapeHtml(tabName)}...</div>`;
     }
-    if (ui.searchError && ui.searchResults.length === 0 && ui.searchTopAlbums.length === 0) {
+    if (ui.searchError && ui.searchResults.length === 0) {
       return `<div class="empty-note">${escapeHtml(ui.searchError)}</div>`;
     }
-    if (ui.searchResults.length > 0 || ui.searchTopAlbums.length > 0) {
+    if (ui.searchResults.length > 0) {
       const inlineErr = ui.searchError ? `<div class="inline-err">${escapeHtml(ui.searchError)}</div>` : '';
       const moreBtn = ui.searchNextPage
         ? `<button class="btn" data-action="search-more" ${ui.searchLoadingMore ? 'disabled' : ''}>${ui.searchLoadingMore ? '...' : 'Загрузить ещё'}</button>`
-        : '';
-
-      const topAlbumsHtml = (ui.searchTab === 'tracks' && ui.searchTopAlbums.length)
-        ? `<div class="list">` + ui.searchTopAlbums.map((alb, idx) => {
-            const cover = Shard.Bridge.coverUrlForThumb(alb.thumb);
-            return `
-              <div class="track-row track-row--featured">
-                <img class="row-cover row-cover--lg art-bw" src="${escapeHtml(cover)}" alt="" loading="lazy" decoding="async" data-action="open-remote-album" data-source="top" data-idx="${idx}">
-                <div class="row-main" data-action="open-remote-album" data-source="top" data-idx="${idx}">
-                  <div class="row-title">${escapeHtml(alb.title)}</div>
-                  <div class="row-sub">${escapeHtml(alb.artist)}${alb.count ? ' · ' + alb.count + ' тр.' : ''}</div>
-                </div>
-                <div class="row-tools">
-                  <button class="play-circle-btn" data-action="play-remote-album-quick" data-source="top" data-idx="${idx}" aria-label="Играть">${SVG_PLAY_MD}</button>
-                </div>
-              </div>
-            `;
-          }).join('') + `</div>`
         : '';
 
       const itemsHtml = `<div class="list">` + ui.searchResults.map((item, idx) => {
@@ -1200,15 +1293,15 @@
         `;
       }).join('') + `</div>`;
 
-      return `${topAlbumsHtml}${itemsHtml}${inlineErr}${moreBtn}`;
+      return `${itemsHtml}${inlineErr}${moreBtn}`;
     }
     if (ui.searchQuery && ui.searchMode) {
-      return `<div class="empty-note">Ничего не найдено</div>`;
+      return `<div class="empty-note">Ничего не найдено · ${escapeHtml(tabName)}</div>`;
     }
     return '';
   }
 
-  // --- ЭКРАН УДАЛЁННОГО АЛЬБОМА (без кнопки назад, вместо Скачать — жирная стрелка) ---
+  // --- ЭКРАН УДАЛЁННОГО АЛЬБОМА ---
   function renderRemoteAlbumView(st) {
     const alb = ui.remoteView.data;
     const notSavedCount = alb.tracks.filter((t) => !Shard.Net.isQueuedOrSaved(t.remoteId)).length;
@@ -1236,7 +1329,7 @@
       <div class="section-bar">
         <span class="section-title">${escapeHtml(alb.title)}</span>
         <div class="row-tools">
-          <button class="play-circle-btn" data-action="play-remote-album-all" aria-label="Играть">${SVG_PLAY_MD}</button>
+          <button class="play-uni-btn" data-action="play-remote-album-all" aria-label="Играть">${SVG_PLAY_UNI}</button>
           ${dlAllBtn}
         </div>
       </div>
@@ -1244,7 +1337,7 @@
     `;
   }
 
-  // --- ЭКРАН УДАЛЁННОГО АРТИСТА (без кнопки назад) ---
+  // --- ЭКРАН УДАЛЁННОГО АРТИСТА (С КНОПКОЙ "ЗАГРУЗИТЬ ЕЩЁ" ДЛЯ АЛЬБОМОВ) ---
   function renderRemoteArtistView(st) {
     const view = ui.remoteView;
     const art = view.data;
@@ -1274,6 +1367,9 @@
           `;
         }).join('')
       : '';
+    const moreAlbBtn = art.albumsNextToken
+      ? `<button class="btn" data-action="artist-more-albums" ${view.loadingMoreAlbums ? 'disabled' : ''}>${view.loadingMoreAlbums ? '...' : 'Загрузить ещё'}</button>`
+      : '';
     const tracksHtml = art.tracks.length
       ? art.tracks.map((t, idx) => {
           const cover = Shard.Bridge.coverUrlForThumb(t.thumb);
@@ -1292,14 +1388,17 @@
         }).join('')
       : '';
 
+    const inlineErr = ui.searchError ? `<div class="inline-err">${escapeHtml(ui.searchError)}</div>` : '';
+
     dom.view.innerHTML = `
       <div class="section-bar">
         <span class="section-title">${escapeHtml(art.name)}</span>
         ${art.albums.length && !view.selectMode ? `<button class="btn btn--sm" data-action="artist-toggle-select">Выбрать</button>` : ''}
       </div>
       ${batchControls}
-      ${albumsHtml ? `<div class="sub-heading">Альбомы (${art.albums.length})</div><div class="list">${albumsHtml}</div>` : ''}
+      ${albumsHtml ? `<div class="sub-heading">Альбомы (${art.albums.length})</div><div class="list">${albumsHtml}</div>${moreAlbBtn}` : ''}
       ${tracksHtml ? `<div class="sub-heading">Треки (${art.tracks.length})</div><div class="list">${tracksHtml}</div>` : ''}
+      ${inlineErr}
     `;
   }
 
@@ -1311,17 +1410,18 @@
     }
 
     const existingForm = $('form-search');
-    const subWrap = $('search-subtabs-wrap');
     const bodyWrap = $('search-body');
-    if (existingForm && subWrap && bodyWrap) {
+    if (existingForm && bodyWrap) {
       const inp = $('input-search');
       const toggleBtn = $('btn-source-toggle');
-      if (inp && inp.value !== ui.searchQuery && document.activeElement !== inp) {
-        inp.value = ui.searchQuery;
+      if (inp) {
+        inp.placeholder = searchPlaceholderFor(source);
+        if (inp.value !== ui.searchQuery && document.activeElement !== inp) {
+          inp.value = ui.searchQuery;
+        }
       }
       if (toggleBtn) toggleBtn.textContent = SOURCE_LABEL[source] || 'ytm';
       updateMainSearchBtn();
-      subWrap.innerHTML = buildSearchSubtabsHtml(source);
       bodyWrap.innerHTML = buildSearchBodyHtml(st, source);
       return;
     }
@@ -1332,7 +1432,7 @@
     dom.view.innerHTML = `
       <form class="search-row" id="form-search">
         <div class="searchbox">
-          <input id="input-search" type="search" placeholder="Поиск..." value="${escapeHtml(ui.searchQuery)}" autocomplete="off">
+          <input id="input-search" type="search" placeholder="${escapeHtml(searchPlaceholderFor(source))}" value="${escapeHtml(ui.searchQuery)}" autocomplete="off">
           <button class="search-action ${hasQuery ? 'visible' : ''}" id="btn-search-act" type="button" aria-label="${asCross ? 'Очистить' : 'Найти'}">
             <svg id="icon-search-act" viewBox="0 0 24 24">${searchIconSvg(asCross)}</svg>
           </button>
@@ -1341,7 +1441,6 @@
           ${SOURCE_LABEL[source] || 'ytm'}
         </button>
       </form>
-      <div id="search-subtabs-wrap">${buildSearchSubtabsHtml(source)}</div>
       <div id="search-body" class="search-body">${buildSearchBodyHtml(st, source)}</div>
     `;
   }
@@ -1358,7 +1457,7 @@
 
   function renderView(transitionDir = null) {
     const st = Shard.Store.getState();
-    dom.btnSearch.classList.toggle('is-active', ui.searchOpen);
+    syncTopbarSearchUi();
     if (ui.searchOpen) renderSearchView(st);
     else if (ui.openLocalAlbum) renderLocalAlbumView(st);
     else if (ui.openPlaylist) renderPlaylistView(st);
@@ -1366,7 +1465,7 @@
     if (transitionDir) triggerViewTransition(transitionDir);
   }
 
-  // --- СЕТЕВЫЕ ЗАПРОСЫ И СКАН (БЕЗ ПРОПАДАНИЯ СПИСКА ПРИ ОБНОВЛЕНИИ) ---
+  // --- СЕТЕВЫЕ ЗАПРОСЫ И СКАН ---
   async function refreshLibrary(silent = false) {
     const hadTracks = Shard.Store.getState().trackOrder.length > 0;
     if (!silent && !hadTracks) {
@@ -1391,7 +1490,6 @@
     const source = st.settings.searchSource || 'ytm';
     const q = ui.searchQuery.trim();
     if (!q) {
-      ui.searchTopAlbums = [];
       ui.searchResults = [];
       ui.searchNextPage = null;
       ui.searchError = '';
@@ -1417,7 +1515,6 @@
     if (!force) {
       const cached = Shard.Net.getCachedSearch(q, ui.searchTab, source);
       if (cached) {
-        ui.searchTopAlbums = cached.topAlbums || [];
         ui.searchResults = cached.items;
         ui.searchNextPage = cached.nextpage;
         ui.searchLoading = false;
@@ -1435,12 +1532,10 @@
     try {
       const res = await Shard.Net.search(q, ui.searchTab, source, force);
       if (reqId !== ui.searchReqId) return;
-      ui.searchTopAlbums = res.topAlbums || [];
       ui.searchResults = res.items || [];
       ui.searchNextPage = res.nextpage || null;
     } catch (err) {
       if (reqId !== ui.searchReqId) return;
-      ui.searchTopAlbums = [];
       ui.searchResults = [];
       ui.searchError = err.message || 'Ошибка сети';
     } finally {
@@ -1473,6 +1568,40 @@
       if (reqId === ui.searchReqId) {
         ui.searchLoadingMore = false;
         renderView();
+      }
+    }
+  }
+
+  async function loadMoreArtistAlbums() {
+    if (!ui.remoteView || ui.remoteView.type !== 'artist') return;
+    const view = ui.remoteView;
+    const art = view.data;
+    if (!art || !art.albumsNextToken || view.loadingMoreAlbums) return;
+    const reqId = ui.searchReqId;
+    const prevScroll = dom.view.scrollTop;
+    view.loadingMoreAlbums = true;
+    ui.searchError = '';
+    renderView();
+    dom.view.scrollTop = prevScroll;
+    try {
+      const res = await Shard.Net.fetchArtistMoreAlbums(art.id, art.albumsNextToken);
+      if (reqId !== ui.searchReqId || ui.remoteView !== view) return;
+      const seen = new Set(art.albums.map((a) => a.id));
+      (res.albums || []).forEach((a) => {
+        if (a && a.id && !seen.has(a.id)) {
+          seen.add(a.id);
+          art.albums.push(a);
+        }
+      });
+      art.albumsNextToken = res.nextToken || null;
+    } catch (err) {
+      if (reqId === ui.searchReqId) ui.searchError = err.message || 'Ошибка подгрузки';
+    } finally {
+      if (reqId === ui.searchReqId && ui.remoteView === view) {
+        view.loadingMoreAlbums = false;
+        const keepScroll = dom.view.scrollTop;
+        renderView();
+        dom.view.scrollTop = keepScroll;
       }
     }
   }
@@ -1510,7 +1639,7 @@
     try {
       const data = await Shard.Net.fetchArtist(artMeta.id, artMeta.name, artMeta.source || source);
       if (reqId !== ui.searchReqId) return;
-      ui.remoteView = { type: 'artist', data, selectMode: false, selectedIds: new Set() };
+      ui.remoteView = { type: 'artist', data, selectMode: false, selectedIds: new Set(), loadingMoreAlbums: false };
     } catch (err) {
       if (reqId !== ui.searchReqId) return;
       ui.searchError = err.message || 'Не удалось открыть автора';
@@ -1522,9 +1651,30 @@
     }
   }
 
+  function switchSearchTabByDelta(delta) {
+    const idx = SEARCH_TABS.indexOf(ui.searchTab);
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= SEARCH_TABS.length) return false;
+    ui.searchTab = SEARCH_TABS[nextIdx];
+    ui.searchReqId++;
+    ui.searchLoading = false;
+    ui.searchError = '';
+    Shard.Bridge.haptic(1);
+    const slideDir = delta > 0 ? 'left' : 'right';
+    if (ui.searchQuery.trim()) {
+      runSearch(false);
+    } else {
+      ui.searchResults = [];
+      ui.searchNextPage = null;
+      renderView();
+    }
+    triggerSearchSlide(slideDir);
+    return true;
+  }
+
   // --- СВАЙП-ЖЕСТЫ ---
   function bindGestures() {
-    // 1. Мини-плеер: надёжный тап/свайп вверх -> 30% панель, влево/вправо -> трек
+    // 1. Свёрнутый мини-проигрыватель: одиночный тап -> пауза/плей (+1 вибрация), свайп вверх -> 30%-панель, влево/вправо -> трек
     let mStartX = 0, mStartY = 0, mAxis = null, mTracking = false;
     dom.miniPlayer.addEventListener('pointerdown', (e) => {
       if (e.target.closest('button')) return;
@@ -1537,10 +1687,10 @@
     });
 
     dom.miniPlayer.addEventListener('pointermove', (e) => {
-      if (!mTracking || ui.coverZoomOpen) return;
+      if (!mTracking) return;
       const dx = e.clientX - mStartX;
       const dy = e.clientY - mStartY;
-      if (!mAxis && (Math.abs(dx) > 14 || Math.abs(dy) > 14)) {
+      if (!mAxis && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
         mAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
       }
       if (mAxis === 'x') {
@@ -1554,16 +1704,17 @@
       mTracking = false;
       dom.miniInner.classList.remove('is-dragging');
       dom.miniInner.style.transform = '';
-      if (cancelled || ui.coverZoomOpen) return;
+      if (cancelled) return;
       const dx = e.clientX - mStartX;
       const dy = e.clientY - mStartY;
       if (mAxis === 'x') {
         if (dx < -40) Shard.Audio.next();
         else if (dx > 40) Shard.Audio.prev();
-        else if (Math.abs(dx) < 20) openPlayerSheet();
+      } else if (mAxis === 'y') {
+        if (dy < -22) openPlayerSheet();
       } else {
-        // Любой тап или свайп вверх стабильно открывает 30%-панель
-        if (dy <= 18) openPlayerSheet();
+        // Одиночный тап по свёрнутой плашке -> пауза / воспроизведение / остановка загрузки
+        Shard.Audio.togglePlay();
       }
     };
     dom.miniPlayer.addEventListener('pointerup', (e) => endMiniDrag(e, false));
@@ -1619,7 +1770,7 @@
     });
 
     dom.playerSheet.addEventListener('pointermove', (e) => {
-      if (!sTracking || ui.coverZoomOpen) return;
+      if (!sTracking) return;
       const dx = e.clientX - sStartX;
       const dy = e.clientY - sStartY;
       if (!sAxis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
@@ -1629,7 +1780,6 @@
         if (dy > 0) {
           dom.playerSheet.style.transform = `translate3d(0, ${dy}px, 0)`;
         } else {
-          // Благодаря напуску 72px снизу можно мягко потянуть вверх, и дно не светится!
           dom.playerSheet.style.transform = `translate3d(0, ${Math.max(-46, dy * 0.42)}px, 0)`;
         }
       } else if (sAxis === 'x' && sOnTop) {
@@ -1645,7 +1795,7 @@
       dom.sheetTop.classList.remove('is-dragging');
       dom.playerSheet.style.transform = '';
       dom.sheetTop.style.transform = '';
-      if (cancelled || ui.coverZoomOpen) return;
+      if (cancelled) return;
       const dx = e.clientX - sStartX;
       const dy = e.clientY - sStartY;
       if (sAxis === 'y') {
@@ -1659,35 +1809,92 @@
     dom.playerSheet.addEventListener('pointerup', (e) => endSheetDrag(e, false));
     dom.playerSheet.addEventListener('pointercancel', (e) => endSheetDrag(e, true));
 
-    // 4. Универсальный свайп вниз для закрытия шторок (очередь, текст, загрузки)
-    const bindSheetDismiss = (headEl, sheetEl, onClose) => {
-      let startY = 0, tracking = false;
+    // 4. Универсальный свайп вниз для закрытия шторок (шапка И список, если он в самом верху)
+    const bindSheetDismiss = (headEl, bodyEl, sheetEl, onClose) => {
+      let hStartY = 0, hTracking = false;
       headEl.addEventListener('pointerdown', (e) => {
         if (e.target.closest('button')) return;
-        tracking = true;
-        startY = e.clientY;
+        hTracking = true;
+        hStartY = e.clientY;
         sheetEl.classList.add('is-dragging');
         try { headEl.setPointerCapture(e.pointerId); } catch (_) {}
       });
       headEl.addEventListener('pointermove', (e) => {
-        if (!tracking) return;
-        const dy = Math.max(-24, e.clientY - startY);
+        if (!hTracking) return;
+        const dy = Math.max(-24, e.clientY - hStartY);
         sheetEl.style.transform = `translate3d(0, ${dy > 0 ? dy : dy * 0.35}px, 0)`;
       });
-      const finish = (e, cancelled) => {
-        if (!tracking) return;
-        tracking = false;
+      const finishHead = (e, cancelled) => {
+        if (!hTracking) return;
+        hTracking = false;
         sheetEl.classList.remove('is-dragging');
         sheetEl.style.transform = '';
-        if (!cancelled && (e.clientY - startY) > 48) onClose();
+        if (!cancelled && (e.clientY - hStartY) > 48) onClose();
       };
-      headEl.addEventListener('pointerup', (e) => finish(e, false));
-      headEl.addEventListener('pointercancel', (e) => finish(e, true));
+      headEl.addEventListener('pointerup', (e) => finishHead(e, false));
+      headEl.addEventListener('pointercancel', (e) => finishHead(e, true));
+
+      if (!bodyEl) return;
+      let bStartX = 0, bStartY = 0, bStartTime = 0, bCanPull = false, bPulling = false, bLastDy = 0;
+      bodyEl.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) {
+          bCanPull = false;
+          return;
+        }
+        const t = e.touches[0];
+        bStartX = t.clientX;
+        bStartY = t.clientY;
+        bStartTime = Date.now();
+        bCanPull = (bodyEl.scrollTop <= 1);
+        bPulling = false;
+        bLastDy = 0;
+      }, { passive: true });
+
+      bodyEl.addEventListener('touchmove', (e) => {
+        if (!bCanPull || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const dx = t.clientX - bStartX;
+        const dy = t.clientY - bStartY;
+        if (!bPulling) {
+          if (bodyEl.scrollTop > 1 || dy < -6 || (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy))) {
+            bCanPull = false;
+            return;
+          }
+          if (dy > 10 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+            bPulling = true;
+            sheetEl.classList.add('is-dragging');
+          } else {
+            return;
+          }
+        }
+        e.preventDefault();
+        bLastDy = Math.max(0, dy);
+        sheetEl.style.transform = `translate3d(0, ${bLastDy}px, 0)`;
+      }, { passive: false });
+
+      const finishBody = (cancelled) => {
+        if (!bPulling) {
+          bCanPull = false;
+          return;
+        }
+        const dy = bLastDy;
+        const dt = Math.max(1, Date.now() - bStartTime);
+        bPulling = false;
+        bCanPull = false;
+        bLastDy = 0;
+        sheetEl.classList.remove('is-dragging');
+        sheetEl.style.transform = '';
+        if (!cancelled && (dy > 54 || (dy > 26 && (dy / dt) > 0.45))) {
+          onClose();
+        }
+      };
+      bodyEl.addEventListener('touchend', () => finishBody(false), { passive: true });
+      bodyEl.addEventListener('touchcancel', () => finishBody(true), { passive: true });
     };
 
-    bindSheetDismiss(dom.queueHead, dom.queueSheet, () => closeQueueSheet(true));
-    bindSheetDismiss(dom.lyricsHead, dom.lyricsSheet, () => closeLyricsSheet(true));
-    bindSheetDismiss(dom.dlSheetHead, dom.dlSheet, () => closeDlSheet(true));
+    bindSheetDismiss(dom.queueHead, dom.queueList, dom.queueSheet, () => closeQueueSheet(true));
+    bindSheetDismiss(dom.lyricsHead, dom.lyricsBody, dom.lyricsSheet, () => closeLyricsSheet(true));
+    bindSheetDismiss(dom.dlSheetHead, dom.dlSheetList, dom.dlSheet, () => closeDlSheet(true));
 
     // 5. Плашка загрузки: тап или свайп вверх -> раскрыть 30%-шторку загрузок
     let dlStartY = 0, dlTracking = false;
@@ -1706,18 +1913,71 @@
     dom.dlBar.addEventListener('pointerup', (e) => endDlBar(e, false));
     dom.dlBar.addEventListener('pointercancel', (e) => endDlBar(e, true));
 
-    // 6. 3-секундное зажатие на обложке мини-плеера и 30%-панели -> цветной зум
-    attachCoverHold3s(dom.miniCover);
-    attachCoverHold3s(dom.sheetCover);
+    // 6. Горизонтальный свайп в онлайн-поиске: Треки <-> Альбомы <-> Авторы
+    let swStartX = 0, swStartY = 0, swActive = false, swLocked = false, swLastDx = 0;
+    dom.view.addEventListener('touchstart', (e) => {
+      swActive = false;
+      swLocked = false;
+      swLastDx = 0;
+      if (!ui.searchOpen || ui.remoteView) return;
+      const source = Shard.Store.getState().settings.searchSource || 'ytm';
+      if (source === 'local') return;
+      if (e.touches.length !== 1) return;
+      if (e.target.closest('input') || e.target.closest('.search-row')) return;
+      swStartX = e.touches[0].clientX;
+      swStartY = e.touches[0].clientY;
+      swActive = true;
+    }, { passive: true });
 
-    dom.coverZoomOverlay.addEventListener('click', () => closeCoverZoom());
+    dom.view.addEventListener('touchmove', (e) => {
+      if (!swActive || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - swStartX;
+      const dy = e.touches[0].clientY - swStartY;
+      if (!swLocked) {
+        if (Math.abs(dy) > 16 && Math.abs(dy) >= Math.abs(dx)) {
+          swActive = false;
+          return;
+        }
+        if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          swLocked = true;
+          const body = $('search-body');
+          if (body) body.classList.add('is-swiping');
+        } else {
+          return;
+        }
+      }
+      swLastDx = dx;
+      const body = $('search-body');
+      if (body) {
+        const idx = SEARCH_TABS.indexOf(ui.searchTab);
+        const blockedEdge = (idx === 0 && dx > 0) || (idx === SEARCH_TABS.length - 1 && dx < 0);
+        const mult = blockedEdge ? 0.16 : 0.45;
+        const clamped = Math.max(-68, Math.min(68, dx * mult));
+        body.style.transform = `translate3d(${clamped}px, 0, 0)`;
+      }
+    }, { passive: true });
+
+    const endSearchSwipe = (cancelled) => {
+      if (!swActive) return;
+      const wasLocked = swLocked;
+      const dx = swLastDx;
+      swActive = false;
+      swLocked = false;
+      swLastDx = 0;
+      const body = $('search-body');
+      if (body) {
+        body.classList.remove('is-swiping');
+        body.style.transform = '';
+      }
+      if (cancelled || !wasLocked) return;
+      if (dx < -46) switchSearchTabByDelta(1);
+      else if (dx > 46) switchSearchTabByDelta(-1);
+    };
+    dom.view.addEventListener('touchend', () => endSearchSwipe(false), { passive: true });
+    dom.view.addEventListener('touchcancel', () => endSearchSwipe(true), { passive: true });
   }
 
   global.handleAndroidBack = () => {
-    if (ui.coverZoomOpen) {
-      closeCoverZoom();
-      return true;
-    }
     if (ui.dlSheetOpen) {
       closeDlSheet(true);
       return true;
@@ -1734,6 +1994,15 @@
       closePlayerSheet(true);
       return true;
     }
+    if (ui.sortMenuOpen) {
+      ui.sortMenuOpen = false;
+      updateSortControlsUi(Shard.Store.getState());
+      return true;
+    }
+    if (ui.inlineSearchOpen) {
+      closeInlineSearch(true);
+      return true;
+    }
     if (ui.searchOpen) {
       if (ui.remoteView) {
         ui.searchReqId++;
@@ -1742,6 +2011,11 @@
           ? ui.remoteView.fromArtist : null;
         renderView('back');
         return true;
+      }
+      const inp = $('input-search');
+      if (inp) {
+        parkCursorAtEnd(inp);
+        inp.blur();
       }
       ui.searchOpen = false;
       renderView('back');
@@ -1756,6 +2030,7 @@
       ui.openPlaylist = null;
       ui.plQuery = '';
       ui.plSearchMode = false;
+      ui.sortMenuOpen = false;
       renderView('back');
       return true;
     }
@@ -1774,19 +2049,112 @@
 
   // --- СОБЫТИЯ ---
   function bindEvents() {
-    // Тап по надписи shard сверху — тихое обновление базы без анимки
+    // Надпись shard: тап -> тихое обновление базы; удержание 3с -> полная инверсия всего кроме обложек
+    let brandHoldTimer = null;
+    let brandHoldFired = false;
+    let brandSx = 0, brandSy = 0;
+
+    const clearBrandHold = () => {
+      if (brandHoldTimer) {
+        clearTimeout(brandHoldTimer);
+        brandHoldTimer = null;
+      }
+    };
+
+    dom.brandRefresh.addEventListener('pointerdown', (e) => {
+      clearBrandHold();
+      brandHoldFired = false;
+      brandSx = e.clientX;
+      brandSy = e.clientY;
+      brandHoldTimer = setTimeout(() => {
+        brandHoldTimer = null;
+        brandHoldFired = true;
+        ui.inverted = !ui.inverted;
+        document.documentElement.classList.toggle('is-inverted', ui.inverted);
+        Shard.Bridge.setSystemBarsInverted(ui.inverted);
+        Shard.Bridge.haptic(2);
+      }, 3000);
+    });
+    dom.brandRefresh.addEventListener('pointermove', (e) => {
+      if (!brandHoldTimer) return;
+      if (Math.hypot(e.clientX - brandSx, e.clientY - brandSy) > 14) clearBrandHold();
+    });
+    dom.brandRefresh.addEventListener('pointerup', clearBrandHold);
+    dom.brandRefresh.addEventListener('pointercancel', clearBrandHold);
+    dom.brandRefresh.addEventListener('pointerleave', clearBrandHold);
+
     dom.brandRefresh.addEventListener('click', () => {
+      if (brandHoldFired) {
+        brandHoldFired = false;
+        return;
+      }
       refreshLibrary(true);
     });
 
+    // Кнопка лупы в шапке: если запросов ещё не было -> встроенная строка между shard и лупой; повторно -> на главную
     dom.btnSearch.addEventListener('click', () => {
-      const opening = !ui.searchOpen;
-      ui.searchOpen = opening;
-      renderView(opening ? 'fwd' : 'back');
-      if (ui.searchOpen && !ui.remoteView) {
-        const inp = $('input-search');
-        if (inp) inp.focus();
+      if (ui.inlineSearchOpen) {
+        const wasHome = !ui.searchOpen && !ui.openPlaylist && !ui.openLocalAlbum;
+        closeInlineSearch(true);
+        ui.searchOpen = false;
+        ui.openPlaylist = null;
+        ui.openLocalAlbum = null;
+        ui.sortMenuOpen = false;
+        if (!wasHome) renderView('back');
+        return;
       }
+      if (ui.searchOpen) {
+        const inp = $('input-search');
+        if (inp) {
+          parkCursorAtEnd(inp);
+          inp.blur();
+        }
+        ui.searchOpen = false;
+        ui.openPlaylist = null;
+        ui.openLocalAlbum = null;
+        renderView('back');
+        return;
+      }
+      if (!hasExistingSearch()) {
+        openInlineSearch();
+        return;
+      }
+      ui.searchOpen = true;
+      ui.sortMenuOpen = false;
+      renderView('fwd');
+      if (!ui.remoteView) {
+        focusInputAtEnd($('input-search'));
+      }
+    });
+
+    dom.inputTopbarSearch.addEventListener('input', () => {
+      ui.searchQuery = dom.inputTopbarSearch.value;
+    });
+
+    dom.topbarSearchForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = dom.inputTopbarSearch.value.trim();
+      if (!q) return;
+      ui.searchQuery = q;
+      parkCursorAtEnd(dom.inputTopbarSearch);
+      dom.inputTopbarSearch.blur();
+      ui.inlineSearchOpen = false;
+      ui.searchOpen = true;
+      ui.openPlaylist = null;
+      ui.openLocalAlbum = null;
+      ui.sortMenuOpen = false;
+      renderView('fwd');
+      runSearch(false);
+    });
+
+    dom.btnTopbarSource.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = Shard.Store.getState().settings.searchSource || 'ytm';
+      const next = SOURCE_ORDER[(SOURCE_ORDER.indexOf(cur) + 1) % SOURCE_ORDER.length];
+      Shard.Store.setSetting('searchSource', next);
+      syncTopbarSearchUi();
+      focusInputAtEnd(dom.inputTopbarSearch);
     });
 
     dom.btnDlToggle.addEventListener('click', () => {
@@ -1814,6 +2182,13 @@
       else if (ui.sheetOpen) closePlayerSheet(true);
     });
 
+    document.addEventListener('click', (e) => {
+      if (ui.sortMenuOpen && !e.target.closest('#pl-sort-dropdown')) {
+        ui.sortMenuOpen = false;
+        updateSortControlsUi(Shard.Store.getState());
+      }
+    });
+
     dom.queueList.addEventListener('click', (e) => {
       const row = e.target.closest('[data-q-index]');
       if (!row) return;
@@ -1823,7 +2198,6 @@
       }
     });
 
-    // Клик по строчке синхронизированного текста -> перемотка на неё
     dom.lyricsBody.addEventListener('click', (e) => {
       const lineEl = e.target.closest('[data-lyric-time]');
       if (!lineEl) return;
@@ -1860,12 +2234,6 @@
     });
 
     dom.view.addEventListener('change', (e) => {
-      if (e.target.id === 'select-pl-sort') {
-        if (e.target.value === 'random') ui.plRandomSeed = Date.now() >>> 0;
-        Shard.Store.setSetting('playlistSort', e.target.value);
-        updatePlaylistListOnly();
-        return;
-      }
       if (e.target.dataset.action === 'artist-check-alb' && ui.remoteView?.type === 'artist') {
         const id = e.target.dataset.id;
         if (e.target.checked) ui.remoteView.selectedIds.add(id);
@@ -1883,12 +2251,16 @@
         const inp = $('input-search');
         if (inp) {
           ui.searchQuery = inp.value;
+          parkCursorAtEnd(inp);
           inp.blur();
         }
         runSearch(false);
       } else if (e.target.id === 'form-pl-search') {
         const inp = $('input-pl-search');
-        if (inp) inp.blur();
+        if (inp) {
+          parkCursorAtEnd(inp);
+          inp.blur();
+        }
       }
     });
 
@@ -1910,7 +2282,6 @@
           ui.searchReqId++;
           ui.searchMode = false;
           ui.searchQuery = '';
-          ui.searchTopAlbums = [];
           ui.searchResults = [];
           ui.searchNextPage = null;
           ui.searchError = '';
@@ -1919,9 +2290,13 @@
           if (inp) inp.value = '';
           renderView();
           if (btn) setTimeout(() => btn.classList.remove('instant'), 30);
-          if (inp) inp.focus();
+          focusInputAtEnd($('input-search'));
         } else {
-          if (inp) { ui.searchQuery = inp.value; inp.blur(); }
+          if (inp) {
+            ui.searchQuery = inp.value;
+            parkCursorAtEnd(inp);
+            inp.blur();
+          }
           runSearch(false);
         }
         return;
@@ -1932,12 +2307,13 @@
         if (ui.plSearchMode) {
           ui.plSearchMode = false;
           ui.plQuery = '';
-          if (inp) { inp.value = ''; inp.focus(); }
+          if (inp) { inp.value = ''; focusInputAtEnd(inp); }
           updatePlSearchBtn();
           updatePlaylistListOnly();
         } else if (inp && inp.value.trim()) {
           ui.plSearchMode = true;
           updatePlSearchBtn();
+          parkCursorAtEnd(inp);
           inp.blur();
         }
         return;
@@ -1950,6 +2326,27 @@
 
       if (action === 'retry-scan') {
         refreshLibrary(false);
+      } else if (action === 'toggle-sort-menu') {
+        e.stopPropagation();
+        ui.sortMenuOpen = !ui.sortMenuOpen;
+        updateSortControlsUi(st);
+      } else if (action === 'pick-pl-sort') {
+        e.stopPropagation();
+        const val = el.dataset.val;
+        ui.sortMenuOpen = false;
+        if (val === 'random') ui.plRandomSeed = Date.now() >>> 0;
+        Shard.Store.setSetting('playlistSort', val);
+        Shard.Bridge.haptic(1);
+        updateSortControlsUi(Shard.Store.getState());
+        updatePlaylistListOnly();
+      } else if (action === 'toggle-sort-rev') {
+        e.stopPropagation();
+        const nextRev = !Boolean(st.settings.playlistSortRev);
+        if (st.settings.playlistSort === 'random') ui.plRandomSeed = Date.now() >>> 0;
+        Shard.Store.setSetting('playlistSortRev', nextRev);
+        Shard.Bridge.haptic(1);
+        updateSortControlsUi(Shard.Store.getState());
+        updatePlaylistListOnly();
       } else if (action === 'play-all') {
         const tracks = st.trackOrder.map((id) => st.tracks[id]).filter(Boolean);
         playOrOpenSheet(tracks, Number(el.dataset.index) || 0, st);
@@ -1963,13 +2360,35 @@
         const shuffle = action === 'play-pl-shuffle';
         Shard.Audio.setQueueAndPlay(tracks, shuffle ? -1 : 0, { autoplay: true, forceShuffle: shuffle });
       } else if (action === 'open-pl' || action === 'open-pl-from-search') {
+        closeInlineSearch(true);
         ui.searchOpen = false;
         ui.openLocalAlbum = null;
         ui.openPlaylist = decodeURIComponent(el.dataset.pl);
         ui.plQuery = '';
         ui.plSearchMode = false;
+        ui.sortMenuOpen = false;
         renderView('fwd');
+      } else if (action === 'open-pl-album') {
+        const pl = Shard.Store.getPlaylist(ui.openPlaylist);
+        if (!pl) return;
+        const { albums } = getPlaylistAlbumsLayout(pl, st);
+        const alb = albums[Number(el.dataset.idx)];
+        if (!alb) return;
+        ui.sortMenuOpen = false;
+        ui.openLocalAlbum = { name: alb.name, playlistName: pl.name, trackIds: alb.trackIds.slice() };
+        renderView('fwd');
+      } else if (action === 'play-pl-album-quick') {
+        e.stopPropagation();
+        const pl = Shard.Store.getPlaylist(ui.openPlaylist);
+        if (!pl) return;
+        const { albums } = getPlaylistAlbumsLayout(pl, st);
+        const alb = albums[Number(el.dataset.idx)];
+        if (!alb || !alb.trackIds.length) return;
+        Shard.Bridge.haptic(1);
+        const tracks = alb.trackIds.map((id) => st.tracks[id]).filter(Boolean);
+        Shard.Audio.setQueueAndPlay(tracks, playAllStartIndex(st), { autoplay: true });
       } else if (action === 'open-local-album') {
+        closeInlineSearch(true);
         ui.searchOpen = false;
         ui.openPlaylist = null;
         ui.openLocalAlbum = decodeURIComponent(el.dataset.alb);
@@ -1980,15 +2399,15 @@
         if (!alb || !alb.trackIds.length) return;
         Shard.Bridge.haptic(1);
         const tracks = alb.trackIds.map((id) => st.tracks[id]).filter(Boolean);
-        Shard.Audio.setQueueAndPlay(tracks, 0, { autoplay: true });
+        Shard.Audio.setQueueAndPlay(tracks, playAllStartIndex(st), { autoplay: true });
       } else if (action === 'play-local-alb-all') {
-        const alb = Shard.Store.getLocalAlbum(ui.openLocalAlbum);
+        const alb = resolveOpenLocalAlbum(st);
         if (!alb || !alb.trackIds.length) return;
         Shard.Bridge.haptic(1);
         const tracks = alb.trackIds.map((id) => st.tracks[id]).filter(Boolean);
-        Shard.Audio.setQueueAndPlay(tracks, 0, { autoplay: true });
+        Shard.Audio.setQueueAndPlay(tracks, playAllStartIndex(st), { autoplay: true });
       } else if (action === 'play-local-alb-track') {
-        const alb = Shard.Store.getLocalAlbum(ui.openLocalAlbum);
+        const alb = resolveOpenLocalAlbum(st);
         if (!alb) return;
         const tracks = alb.trackIds.map((id) => st.tracks[id]).filter(Boolean);
         playOrOpenSheet(tracks, Number(el.dataset.index) || 0, st);
@@ -1997,7 +2416,7 @@
         if (!pl) return;
         Shard.Bridge.haptic(1);
         const tracks = getSortedPlaylistIds(pl, st).map((id) => st.tracks[id]).filter(Boolean);
-        Shard.Audio.setQueueAndPlay(tracks, 0, { autoplay: true });
+        Shard.Audio.setQueueAndPlay(tracks, playAllStartIndex(st), { autoplay: true });
       } else if (action === 'play-pl-track') {
         const pl = Shard.Store.getPlaylist(ui.openPlaylist);
         if (!pl) return;
@@ -2019,26 +2438,7 @@
         const tracks = ui.remoteView?.data?.tracks || [];
         if (tracks.length) {
           Shard.Bridge.haptic(1);
-          Shard.Audio.setQueueAndPlay(tracks, 0, { autoplay: true });
-        }
-      } else if (action === 'play-remote-album-quick') {
-        e.stopPropagation();
-        const idx = Number(el.dataset.idx);
-        const alb = el.dataset.source === 'top' ? ui.searchTopAlbums[idx] : ui.searchResults[idx];
-        if (!alb) return;
-        Shard.Bridge.haptic(1);
-        el.disabled = true;
-        try {
-          const source = st.settings.searchSource || 'ytm';
-          const full = await Shard.Net.fetchAlbum(alb.id, alb.title, alb.artist, alb.source || source);
-          if (full && full.tracks && full.tracks.length) {
-            Shard.Audio.setQueueAndPlay(full.tracks, 0, { autoplay: true });
-          }
-        } catch (err) {
-          ui.searchError = err.message || 'Ошибка';
-          renderView();
-        } finally {
-          el.disabled = false;
+          Shard.Audio.setQueueAndPlay(tracks, playAllStartIndex(st), { autoplay: true });
         }
       } else if (action === 'play-remote-artist') {
         const tracks = ui.remoteView?.data?.tracks || [];
@@ -2054,28 +2454,14 @@
         if (ui.searchQuery.trim()) {
           runSearch(false);
         } else {
-          ui.searchTopAlbums = [];
-          ui.searchResults = [];
-          ui.searchNextPage = null;
-          renderView();
-        }
-      } else if (action === 'search-tab') {
-        const nextTab = el.dataset.kind;
-        if (nextTab === ui.searchTab) return;
-        ui.searchTab = nextTab;
-        ui.searchReqId++;
-        ui.searchLoading = false;
-        ui.searchError = '';
-        spinMainSearchIcon();
-        if (ui.searchQuery.trim()) runSearch(false);
-        else {
-          ui.searchTopAlbums = [];
           ui.searchResults = [];
           ui.searchNextPage = null;
           renderView();
         }
       } else if (action === 'search-more') {
         loadMoreSearch();
+      } else if (action === 'artist-more-albums') {
+        loadMoreArtistAlbums();
       } else if (action === 'dl-search-track') {
         e.stopPropagation();
         const item = ui.searchResults[Number(el.dataset.idx)];
@@ -2083,9 +2469,7 @@
       } else if (action === 'open-remote-album') {
         const idx = Number(el.dataset.idx);
         const fromArtist = el.dataset.source === 'artist' ? ui.remoteView : null;
-        const list = fromArtist
-          ? fromArtist.data.albums
-          : (el.dataset.source === 'top' ? ui.searchTopAlbums : ui.searchResults);
+        const list = fromArtist ? fromArtist.data.albums : ui.searchResults;
         if (list[idx]) openRemoteAlbum(list[idx], fromArtist);
       } else if (action === 'dl-remote-album-quick') {
         e.stopPropagation();
