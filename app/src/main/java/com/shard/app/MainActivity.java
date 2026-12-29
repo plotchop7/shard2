@@ -120,6 +120,13 @@ public class MainActivity extends Activity {
             lastSeenDownloadSeq = ShardDownloadService.getCompletedSeq();
             ShardYtEngine.getInstance().ensureShardFolder();
 
+            // Мягко поднимаем сервис для восстановления очереди с диска (без foreground)
+            try {
+                startService(new Intent(this, ShardPlaybackService.class)
+                        .setAction(ShardPlaybackService.ACTION_RESTORE));
+            } catch (Throwable ignored) {
+            }
+
             webView = new WebView(this);
             webView.setBackgroundColor(Color.BLACK);
             webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -280,6 +287,8 @@ public class MainActivity extends Activity {
         projList.add(MediaStore.Audio.Media._ID);
         projList.add(MediaStore.Audio.Media.TITLE);
         projList.add(MediaStore.Audio.Media.ARTIST);
+        projList.add(MediaStore.Audio.Media.ALBUM);
+        projList.add(MediaStore.Audio.Media.ALBUM_ID);
         projList.add(MediaStore.Audio.Media.DURATION);
         projList.add(MediaStore.Audio.Media.DISPLAY_NAME);
         projList.add(MediaStore.Audio.Media.SIZE);
@@ -306,6 +315,8 @@ public class MainActivity extends Activity {
                 int colId = cursor.getColumnIndex(MediaStore.Audio.Media._ID);
                 int colTitle = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
                 int colArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
+                int colAlbum = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
+                int colAlbumId = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID);
                 int colDur = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
                 int colName = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
                 int colSize = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
@@ -324,19 +335,26 @@ public class MainActivity extends Activity {
                     if (size <= 0) continue;
 
                     long id = colId >= 0 ? cursor.getLong(colId) : 0;
+                    long albumId = colAlbumId >= 0 ? cursor.getLong(colAlbumId) : -1L;
                     long durMs = colDur >= 0 ? cursor.getLong(colDur) : 0;
-                    String title = colTitle >= 0 ? cursor.getString(colTitle) : "";
-                    String artist = colArtist >= 0 ? cursor.getString(colArtist) : "";
+                    String rawTitle = colTitle >= 0 ? cursor.getString(colTitle) : "";
+                    String rawArtist = colArtist >= 0 ? cursor.getString(colArtist) : "";
+                    String rawAlbum = colAlbum >= 0 ? cursor.getString(colAlbum) : "";
                     String displayName = colName >= 0 ? cursor.getString(colName) : "";
                     long addedSec = colAdded >= 0 ? cursor.getLong(colAdded) : 0;
 
-                    if (artist != null && "<unknown>".equalsIgnoreCase(artist.trim())) artist = "";
                     if (!playlist.isEmpty()) playlistsSet.add(playlist);
+
+                    ShardYtEngine.CleanedMeta meta = ShardYtEngine.cleanTrackMeta(
+                            rawTitle, rawArtist, rawAlbum, displayName, playlist
+                    );
 
                     JSONObject item = new JSONObject();
                     item.put("mediaId", id);
-                    item.put("title", title != null ? title : "");
-                    item.put("artist", artist != null ? artist : "");
+                    item.put("albumId", albumId);
+                    item.put("title", meta.title);
+                    item.put("artist", meta.artist);
+                    item.put("album", meta.album);
                     item.put("playlist", playlist);
                     item.put("duration", durMs > 0 ? Math.max(1, (int) (durMs / 1000L)) : 0);
                     item.put("fileName", displayName != null ? displayName : ("track_" + id));
@@ -376,6 +394,17 @@ public class MainActivity extends Activity {
         );
     }
 
+    private WebResourceResponse imageResponse(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            bytes = CoverArtManager.getInstance().getPlaceholderBytes();
+        }
+        String mime = (bytes.length > 4 && (bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50)
+                ? "image/png" : "image/jpeg";
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "public, max-age=86400");
+        return new WebResourceResponse(mime, null, 200, "OK", headers, new ByteArrayInputStream(bytes));
+    }
+
     private WebResourceResponse errorJson(int status, String msg) {
         try {
             JSONObject obj = new JSONObject();
@@ -405,6 +434,11 @@ public class MainActivity extends Activity {
                 }
             }
         }
+    }
+
+    private long parseLongSafe(String s, long fallback) {
+        if (s == null || s.isEmpty()) return fallback;
+        try { return Long.parseLong(s); } catch (Exception e) { return fallback; }
     }
 
     @Override
@@ -440,6 +474,23 @@ public class MainActivity extends Activity {
             if (path == null || path.equals("/")) path = "/index.html";
 
             try {
+                if (path.equals("/cover")) {
+                    if ("1".equals(uri.getQueryParameter("ph"))) {
+                        return imageResponse(CoverArtManager.getInstance().getPlaceholderBytes());
+                    }
+                    long mediaId = parseLongSafe(uri.getQueryParameter("mid"), -1L);
+                    long albumId = parseLongSafe(uri.getQueryParameter("aid"), -1L);
+                    String rid = uri.getQueryParameter("rid");
+                    byte[] img = CoverArtManager.getInstance().getLocalCoverBytes(
+                            getApplicationContext(), mediaId, albumId, rid, 220);
+                    return imageResponse(img);
+                }
+                if (path.equals("/rcover")) {
+                    String u = uri.getQueryParameter("u");
+                    byte[] img = CoverArtManager.getInstance().getRemoteCoverBytes(
+                            u, ShardYtEngine.getInstance().getHttpClient());
+                    return imageResponse(img);
+                }
                 if (path.equals("/library")) {
                     if (!hasAudioPermission()) {
                         return errorJson(403, "Нужно разрешение на доступ к аудиофайлам");
@@ -549,6 +600,24 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void jumpToQueueIndex(int index) {
+            Intent i = new Intent(MainActivity.this, ShardPlaybackService.class)
+                    .setAction(ShardPlaybackService.ACTION_JUMP_TO)
+                    .putExtra("index", index);
+            startServiceSafe(i, true);
+        }
+
+        @JavascriptInterface
+        public String getPlaybackState() {
+            return ShardPlaybackService.getSnapshotJson(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public String getQueueState() {
+            return ShardPlaybackService.getQueueJson(getApplicationContext());
+        }
+
+        @JavascriptInterface
         public void setPlaying(boolean play) {
             Intent i = new Intent(MainActivity.this, ShardPlaybackService.class)
                     .setAction(play ? ShardPlaybackService.ACTION_PLAY : ShardPlaybackService.ACTION_PAUSE);
@@ -586,8 +655,10 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String getPlaybackState() {
-            return ShardPlaybackService.getSnapshotJson();
+        public void cycleRepeat() {
+            Intent i = new Intent(MainActivity.this, ShardPlaybackService.class)
+                    .setAction(ShardPlaybackService.ACTION_CYCLE_REPEAT);
+            startServiceSafe(i, false);
         }
 
         @JavascriptInterface

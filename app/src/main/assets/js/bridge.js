@@ -27,19 +27,23 @@
     return decodeURIComponent(escape(binary));
   }
 
-  function parseFileName(rawName) {
-    let base = String(rawName || 'Без названия')
-      .replace(/\.[^/.]+$/, '')
-      .replace(/_/g, ' ')
-      .replace(/^\s*\d{1,3}[\s._-]+(?=[A-Za-zА-Яа-яЁё])/, '')
-      .replace(/\[(320|256|192|128|flac|mp3|official.*?)\]/gi, '')
-      .replace(/\((official\s*(video|audio|lyric.*?)|audio|hq|hd)\)/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!base) base = 'Без названия';
-    const sepMatch = base.match(/^(.+?)\s[-–—]\s(.+)$/);
-    if (sepMatch) return { artist: sepMatch[1].trim(), title: sepMatch[2].trim() };
-    return { artist: 'Неизвестный исполнитель', title: base };
+  function coverUrlForTrack(t) {
+    if (!t) return '/cover?ph=1';
+    if (!t.isRemote && Number(t.mediaId) > 0) {
+      let u = `/cover?mid=${encodeURIComponent(t.mediaId)}`;
+      if (Number(t.albumId) > 0) u += `&aid=${encodeURIComponent(t.albumId)}`;
+      if (t.remoteId) u += `&rid=${encodeURIComponent(t.remoteId)}`;
+      return u;
+    }
+    if (t.thumb) {
+      return `/rcover?u=${encodeURIComponent(t.thumb)}`;
+    }
+    return '/cover?ph=1';
+  }
+
+  function coverUrlForThumb(url) {
+    if (!url) return '/cover?ph=1';
+    return `/rcover?u=${encodeURIComponent(url)}`;
   }
 
   async function fetchLocalJson(path, timeoutMs = 28000) {
@@ -66,7 +70,8 @@
     env,
     isLocalAndroidHost,
     decodeBase64Utf8,
-    parseFileName,
+    coverUrlForTrack,
+    coverUrlForThumb,
 
     async nativeYtSearch(query, kind, source = 'ytm') {
       if (!isLocalAndroidHost()) return { items: [], nextToken: null };
@@ -136,25 +141,23 @@
 
       const raw = await fetchLocalJson('/library', 25000);
 
-      const tracks = (Array.isArray(raw.tracks) ? raw.tracks : []).map((it) => {
-        const parsed = parseFileName(it.fileName || '');
-        const title = (it.title && it.title.trim()) ? it.title.trim() : parsed.title;
-        const artist = (it.artist && it.artist.trim()) ? it.artist.trim() : parsed.artist;
-        return {
-          id: `m_${it.mediaId}`,
-          mediaId: Number(it.mediaId) || -1,
-          filePath: '',
-          remoteId: null,
-          isRemote: false,
-          title,
-          artist,
-          playlist: String(it.playlist || ''),
-          fileName: it.fileName || `track_${it.mediaId}`,
-          size: Number(it.size) || 0,
-          duration: Number(it.duration) || 0,
-          addedAt: Number(it.addedAt) || 0
-        };
-      });
+      const tracks = (Array.isArray(raw.tracks) ? raw.tracks : []).map((it) => ({
+        id: `m_${it.mediaId}`,
+        mediaId: Number(it.mediaId) || -1,
+        albumId: Number(it.albumId) || -1,
+        filePath: '',
+        remoteId: null,
+        isRemote: false,
+        title: String(it.title || 'Без названия').trim(),
+        artist: String(it.artist || 'Неизвестный исполнитель').trim(),
+        album: String(it.album || '').trim(),
+        thumb: '',
+        playlist: String(it.playlist || ''),
+        fileName: it.fileName || `track_${it.mediaId}`,
+        size: Number(it.size) || 0,
+        duration: Number(it.duration) || 0,
+        addedAt: Number(it.addedAt) || 0
+      }));
 
       const playlists = Array.isArray(raw.playlists) ? raw.playlists.map(String) : [];
       return { playlists, tracks };
@@ -165,15 +168,24 @@
       const compact = (tracks || []).map((t) => ({
         id: String(t.id || ''),
         mediaId: Number(t.mediaId) || -1,
+        albumId: Number(t.albumId) || -1,
         filePath: String(t.filePath || ''),
         remoteId: String(t.remoteId || ''),
         isRemote: Boolean(t.isRemote),
         title: String(t.title || 'Без названия'),
         artist: String(t.artist || ''),
+        album: String(t.album || ''),
+        thumb: String(t.thumb || ''),
         duration: Math.max(0, Math.round(Number(t.duration) || 0))
       }));
       const fs = typeof forceShuffle === 'boolean' ? (forceShuffle ? 1 : 0) : -1;
       global.ShardNative.setQueue(JSON.stringify(compact), Number(startIndex), Boolean(autoplay), fs);
+    },
+
+    jumpNativeQueue(index) {
+      if (global.ShardNative && typeof global.ShardNative.jumpToQueueIndex === 'function') {
+        global.ShardNative.jumpToQueueIndex(Number(index));
+      }
     },
 
     getNativePlaybackState() {
@@ -181,6 +193,13 @@
         try { return JSON.parse(global.ShardNative.getPlaybackState()); } catch (_) {}
       }
       return null;
+    },
+
+    getNativeQueueState() {
+      if (global.ShardNative && typeof global.ShardNative.getQueueState === 'function') {
+        try { return JSON.parse(global.ShardNative.getQueueState()); } catch (_) {}
+      }
+      return { currentIndex: -1, tracks: [] };
     },
 
     setNativePlaying(play) {
@@ -210,6 +229,12 @@
     setNativeShuffle(shuffle) {
       if (global.ShardNative && typeof global.ShardNative.setShuffle === 'function') {
         global.ShardNative.setShuffle(Boolean(shuffle));
+      }
+    },
+
+    cycleNativeRepeat() {
+      if (global.ShardNative && typeof global.ShardNative.cycleRepeat === 'function') {
+        global.ShardNative.cycleRepeat();
       }
     },
 

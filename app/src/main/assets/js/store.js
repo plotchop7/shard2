@@ -25,7 +25,7 @@
   }
 
   const saved = loadJson(PREFS_KEY, {});
-  const dlMap = loadJson(DL_MAP_KEY, {}); // { remoteId: { mediaId, fileName, id } }
+  const dlMap = loadJson(DL_MAP_KEY, {});
   const validSources = ['ytm', 'yt', 'local'];
 
   const state = {
@@ -45,6 +45,7 @@
       currentIndex: -1,
       queueLength: 0,
       shuffle: Boolean(saved.shuffle),
+      repeatMode: 0,
       position: 0
     }
   };
@@ -72,7 +73,7 @@
     Object.keys(dlMap).forEach((rid) => {
       const rec = dlMap[rid];
       if (!rec) { delete dlMap[rid]; dirty = true; return; }
-      let match = (rec.mediaId > 0 && byMediaId.get(rec.mediaId))
+      const match = (rec.mediaId > 0 && byMediaId.get(rec.mediaId))
         || (rec.fileName && byFileName.get(String(rec.fileName).toLowerCase()))
         || null;
       if (match) {
@@ -84,7 +85,6 @@
           dirty = true;
         }
       } else {
-        // Файл удалён пользователем из Music/shard — снимаем пометку «скачано»
         delete dlMap[rid];
         dirty = true;
       }
@@ -126,10 +126,13 @@
           id: rid,
           remoteId: raw.remoteId,
           mediaId: -1,
+          albumId: -1,
           filePath: '',
           isRemote: true,
           title: raw.title || 'Без названия',
           artist: raw.artist || 'Неизвестный исполнитель',
+          album: raw.album || '',
+          thumb: raw.thumb || '',
           duration: Number(raw.duration) || 0
         };
         state.remoteTracks[rid] = remoteObj;
@@ -196,10 +199,14 @@
       const pb = state.playback;
       const prevTrackId = pb.currentTrackId;
       const prevShuffle = pb.shuffle;
+      const prevRepeat = pb.repeatMode;
 
       if (typeof raw.shuffle === 'boolean') {
         pb.shuffle = raw.shuffle;
         if (pb.shuffle !== prevShuffle) savePrefs();
+      }
+      if (Number.isFinite(raw.repeatMode)) {
+        pb.repeatMode = Number(raw.repeatMode);
       }
       if (Number.isFinite(raw.position) && raw.position >= 0) pb.position = raw.position;
       if (Number.isFinite(raw.currentIndex)) pb.currentIndex = raw.currentIndex;
@@ -213,10 +220,13 @@
             id: t.id,
             remoteId: t.remoteId || '',
             mediaId: -1,
+            albumId: -1,
             filePath: '',
             isRemote: true,
             title: t.title || 'Без названия',
             artist: t.artist || '',
+            album: t.album || '',
+            thumb: t.thumb || '',
             duration: Number(t.duration) || 0
           };
         }
@@ -228,7 +238,7 @@
 
       if (pb.currentTrackId !== prevTrackId) {
         emit('playback:track');
-      } else if (pb.shuffle !== prevShuffle) {
+      } else if (pb.shuffle !== prevShuffle || pb.repeatMode !== prevRepeat) {
         emit('playback:mode');
       }
     },

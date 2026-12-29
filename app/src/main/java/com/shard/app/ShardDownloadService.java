@@ -47,13 +47,17 @@ public class ShardDownloadService extends Service {
         final String remoteId;
         final String title;
         final String artist;
+        final String album;
+        final String thumb;
         final int duration;
         int attempts = 0;
 
-        QueueItem(String remoteId, String title, String artist, int duration) {
+        QueueItem(String remoteId, String title, String artist, String album, String thumb, int duration) {
             this.remoteId = remoteId;
             this.title = title;
             this.artist = artist;
+            this.album = album;
+            this.thumb = thumb;
             this.duration = duration;
         }
     }
@@ -220,6 +224,8 @@ public class ShardDownloadService extends Service {
                             rid,
                             it.optString("title", "Без названия"),
                             it.optString("artist", ""),
+                            it.optString("album", ""),
+                            it.optString("thumb", ""),
                             it.optInt("duration", 0)
                     ));
                     total++;
@@ -284,6 +290,8 @@ public class ShardDownloadService extends Service {
                             item.remoteId,
                             item.title,
                             item.artist,
+                            item.album,
+                            item.thumb,
                             item.duration,
                             item.attempts > 0,
                             () -> gen.get() != myGen,
@@ -344,7 +352,6 @@ public class ShardDownloadService extends Service {
             boolean stayPaused = false;
             synchronized (LOCK) {
                 if (!paused && !queue.isEmpty()) {
-                    // Новые треки успели добавиться прямо в момент завершения прошлого цикла
                     running = true;
                     restartAfterFinally = true;
                 } else {

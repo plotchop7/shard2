@@ -106,6 +106,12 @@
       emit('state', { ...snap });
     },
 
+    jumpToQueue(index) {
+      snap.error = '';
+      Shard.Bridge.haptic(1);
+      Shard.Bridge.jumpNativeQueue(index);
+    },
+
     play() {
       snap.error = '';
       Shard.Bridge.setNativePlaying(true);
@@ -132,7 +138,7 @@
 
     seekRatio(ratio) {
       if (!Number.isFinite(snap.duration) || snap.duration <= 0) return;
-      this.seek(ratio * snap.duration);
+      this.seek(Math.max(0, Math.min(1, ratio)) * snap.duration);
     },
 
     next() {
@@ -151,6 +157,11 @@
       Shard.Bridge.haptic(1);
       const next = !Shard.Store.getState().playback.shuffle;
       Shard.Bridge.setNativeShuffle(next);
+    },
+
+    cycleRepeat() {
+      Shard.Bridge.haptic(1);
+      Shard.Bridge.cycleNativeRepeat();
     }
   };
 

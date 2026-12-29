@@ -2,8 +2,6 @@ plugins {
     id 'com.android.application'
 }
 
-def ciBuildNum = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
-
 android {
     namespace 'com.shard.app'
     compileSdk 34
@@ -12,8 +10,8 @@ android {
         applicationId "com.shard.app"
         minSdk 26
         targetSdk 34
-        versionCode 100 + ciBuildNum
-        versionName "1.2.${ciBuildNum}"
+        versionCode 200
+        versionName "1.0"
     }
 
     signingConfigs {
@@ -22,6 +20,8 @@ android {
             storePassword 'shardkey'
             keyAlias 'shard'
             keyPassword 'shardkey'
+            v1SigningEnabled true
+            v2SigningEnabled true
         }
     }
 
@@ -32,6 +32,7 @@ android {
         release {
             signingConfig signingConfigs.shardFixed
             minifyEnabled false
+            shrinkResources false
         }
     }
 

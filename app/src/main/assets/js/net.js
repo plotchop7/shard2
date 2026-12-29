@@ -166,6 +166,7 @@
         id: data.id || playlistId,
         title: data.title || fallbackTitle || 'Альбом',
         artist: data.artist || fallbackArtist || 'Неизвестный исполнитель',
+        thumb: data.thumb || '',
         tracks: data.tracks || []
       };
       cacheSet(albumCache, playlistId, res, 30);
@@ -196,6 +197,8 @@
           remoteId: raw.remoteId,
           title: raw.title || 'Без названия',
           artist: raw.artist || '',
+          album: raw.album || '',
+          thumb: raw.thumb || '',
           duration: Number(raw.duration) || 0
         });
       }

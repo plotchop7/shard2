@@ -20,6 +20,7 @@ import okhttp3.RequestBody;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.InfoItem;
 import org.schabi.newpipe.extractor.ListExtractor;
 import org.schabi.newpipe.extractor.MediaFormat;
@@ -82,6 +83,10 @@ public final class ShardYtEngine {
     private static final Pattern PAT_PLAYLIST_ID = Pattern.compile("[?&]list=([A-Za-z0-9_-]+)");
     private static final Pattern PAT_CHANNEL_ID = Pattern.compile("/channel/([A-Za-z0-9_-]+)");
     private static final Pattern PAT_CONTENT_RANGE = Pattern.compile("bytes\\s+(\\d+)-(\\d+)/(\\d+)");
+    private static final Pattern PAT_SITE_JUNK = Pattern.compile(
+            "(?i)\\s*[(\\[]\\s*(?:hitmos|muzmo|zaycev|mp3party|drivemusic|sefon|zvuk|kissvk|muzyet|pesni|lightaudio|official\\s*(?:music\\s*)?(?:video|audio|lyric\\w*)|audio|hq|hd|320|256|192|128|flac|mp3)[^)\\]]*[)\\]]?"
+    );
+    private static final Pattern PAT_SEP = Pattern.compile("^(.+?)\\s+[-–—]\\s+(.+)$");
 
     private static final ShardYtEngine INSTANCE = new ShardYtEngine();
 
@@ -91,6 +96,18 @@ public final class ShardYtEngine {
 
     public interface CancelCheck {
         boolean isCancelled();
+    }
+
+    public static final class CleanedMeta {
+        public final String title;
+        public final String artist;
+        public final String album;
+
+        public CleanedMeta(String title, String artist, String album) {
+            this.title = title;
+            this.artist = artist;
+            this.album = album;
+        }
     }
 
     public static final class StreamCandidate {
@@ -108,13 +125,15 @@ public final class ShardYtEngine {
     public static final class ResolvedStreamInfo {
         public final String title;
         public final String uploader;
+        public final String thumbUrl;
         public final int durationSec;
         public final List<StreamCandidate> candidates;
         public final long expiresAt;
 
-        ResolvedStreamInfo(String title, String uploader, int durationSec, List<StreamCandidate> candidates, long expiresAt) {
+        ResolvedStreamInfo(String title, String uploader, String thumbUrl, int durationSec, List<StreamCandidate> candidates, long expiresAt) {
             this.title = title;
             this.uploader = uploader;
+            this.thumbUrl = thumbUrl != null ? thumbUrl : "";
             this.durationSec = durationSec;
             this.candidates = candidates;
             this.expiresAt = expiresAt;
@@ -171,6 +190,10 @@ public final class ShardYtEngine {
     );
 
     private ShardYtEngine() {
+    }
+
+    public OkHttpClient getHttpClient() {
+        return httpClient;
     }
 
     public synchronized void ensureInit() {
@@ -241,7 +264,7 @@ public final class ShardYtEngine {
         }
     }
 
-    // --- УТИЛИТЫ ---
+    // --- УТИЛИТЫ И ЧИСТКА МЕТАДАННЫХ ---
 
     public File getRootMusicShardDir() {
         File ext = Environment.getExternalStorageDirectory();
@@ -264,13 +287,151 @@ public final class ShardYtEngine {
         }
     }
 
+    public static String pickBestThumbnail(List<Image> images) {
+        if (images == null || images.isEmpty()) return "";
+        String best = "";
+        int bestScore = -1;
+        for (Image img : images) {
+            if (img == null || img.getUrl() == null || img.getUrl().isEmpty()) continue;
+            int w = Math.max(0, img.getWidth());
+            int h = Math.max(0, img.getHeight());
+            int score;
+            if (w > 0 && h > 0) {
+                // Предпочитаем квадратные/близкие к 300-600px, без гигантских 4K
+                int size = Math.min(w, h);
+                score = (size >= 200 && size <= 720) ? (10000 + size) : size;
+                if (Math.abs(w - h) <= 40) score += 2000;
+            } else {
+                score = 500;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = img.getUrl();
+            }
+        }
+        return best;
+    }
+
+    public static boolean isUnknownText(String s) {
+        if (s == null) return true;
+        String t = s.trim().toLowerCase(Locale.ROOT);
+        return t.isEmpty()
+                || t.equals("<unknown>")
+                || t.equals("unknown")
+                || t.equals("unknown artist")
+                || t.equals("unknown album")
+                || t.equals("неизвестный исполнитель")
+                || t.equals("неизвестный альбом");
+    }
+
+    public static String stripJunkTags(String raw) {
+        if (raw == null) return "";
+        String s = PAT_SITE_JUNK.matcher(raw).replaceAll("");
+        s = s.replaceAll("(?i)\\b(?:muzmo\\.ru|hitmos\\.org|hitmo\\.top|zaycev\\.net|drivemusic\\.club|mp3party\\.net)\\b", "");
+        s = s.replaceAll("\\s+", " ").trim();
+        while (s.endsWith("-") || s.endsWith("–") || s.endsWith("—") || s.endsWith("(") || s.endsWith("[")) {
+            s = s.substring(0, s.length() - 1).trim();
+        }
+        return s;
+    }
+
     public static String cleanArtistName(String raw) {
         if (raw == null) return "Неизвестный исполнитель";
         String clean = raw.replaceAll("(?i)\\s*-\\s*Topic$", "").trim();
-        if (clean.isEmpty() || "<unknown>".equalsIgnoreCase(clean)) {
+        clean = stripJunkTags(clean);
+        if (isUnknownText(clean)) {
             return "Неизвестный исполнитель";
         }
         return clean;
+    }
+
+    public static String cleanAlbumName(String raw, String title, String artist, String playlist) {
+        if (raw == null) return "";
+        String clean = stripJunkTags(raw);
+        if (isUnknownText(clean)) return "";
+        String low = clean.toLowerCase(Locale.ROOT);
+        if (low.equals("shard") || low.equals("music") || low.equals("download") || low.equals("downloads")
+                || low.equals("audio") || low.equals("telegram") || low.equals("bluetooth")) {
+            return "";
+        }
+        if (playlist != null && !playlist.isEmpty() && low.equals(playlist.trim().toLowerCase(Locale.ROOT))) {
+            return "";
+        }
+        if (title != null && low.equals(title.trim().toLowerCase(Locale.ROOT))) {
+            return "";
+        }
+        if (artist != null && low.equals(artist.trim().toLowerCase(Locale.ROOT))) {
+            return "";
+        }
+        return clean;
+    }
+
+    /**
+     * Убирает дублирование автора в названии ("Автор - Название" -> только "Название"),
+     * вытаскивает автора из имени файла/названия при пустом теге и чистит мусорные хвосты.
+     */
+    public static CleanedMeta cleanTrackMeta(String rawTitle, String rawArtist, String rawAlbum, String rawFileName, String playlist) {
+        String artist = isUnknownText(rawArtist) ? "" : cleanArtistName(rawArtist);
+        if ("Неизвестный исполнитель".equals(artist)) artist = "";
+
+        String baseFile = "";
+        if (rawFileName != null && !rawFileName.isEmpty()) {
+            baseFile = rawFileName.replaceFirst("\\.[^/.]+$", "").replace('_', ' ');
+            baseFile = baseFile.replaceFirst("^\\s*\\d{1,3}[\\s._-]+(?=[A-Za-zА-Яа-яЁё])", "");
+            baseFile = stripJunkTags(baseFile);
+        }
+
+        String title = rawTitle != null ? stripJunkTags(rawTitle) : "";
+        if (title.isEmpty()) title = baseFile;
+
+        // Проверяем разделитель "Автор - Название" в title
+        Matcher m = PAT_SEP.matcher(title);
+        if (m.matches()) {
+            String left = m.group(1).trim();
+            String right = m.group(2).trim();
+            if (!right.isEmpty()) {
+                if (artist.isEmpty()) {
+                    artist = cleanArtistName(left);
+                    if ("Неизвестный исполнитель".equals(artist)) artist = left;
+                    title = right;
+                } else {
+                    String lLow = left.toLowerCase(Locale.ROOT);
+                    String aLow = artist.toLowerCase(Locale.ROOT);
+                    if (lLow.equals(aLow) || lLow.contains(aLow) || aLow.contains(lLow)) {
+                        title = right;
+                    }
+                }
+            }
+        }
+
+        // Если автор всё ещё пустой — пробуем вытащить из имени файла
+        if (artist.isEmpty() && !baseFile.isEmpty()) {
+            Matcher fm = PAT_SEP.matcher(baseFile);
+            if (fm.matches()) {
+                String left = fm.group(1).trim();
+                String right = fm.group(2).trim();
+                if (!left.isEmpty()) artist = cleanArtistName(left);
+                if (title.equalsIgnoreCase(baseFile) && !right.isEmpty()) title = right;
+            }
+        }
+
+        // Повторная проверка: если title всё ещё начинается с "Artist - "
+        if (!artist.isEmpty() && !title.isEmpty()) {
+            String aLow = artist.toLowerCase(Locale.ROOT);
+            String tLow = title.toLowerCase(Locale.ROOT);
+            if (tLow.startsWith(aLow)) {
+                String rest = title.substring(artist.length()).trim();
+                if (rest.startsWith("-") || rest.startsWith("–") || rest.startsWith("—")) {
+                    String stripped = rest.substring(1).trim();
+                    if (!stripped.isEmpty()) title = stripped;
+                }
+            }
+        }
+
+        if (title.isEmpty()) title = "Без названия";
+        if (artist.isEmpty()) artist = "Неизвестный исполнитель";
+        String album = cleanAlbumName(rawAlbum, title, artist, playlist);
+        return new CleanedMeta(title, artist, album);
     }
 
     public static String sanitizeFileName(String raw, String fallback) {
@@ -329,11 +490,14 @@ public final class ShardYtEngine {
                 }
                 String vid = extractVideoId(s.getUrl());
                 if (vid == null || !seen.add(vid)) continue;
+                CleanedMeta meta = cleanTrackMeta(s.getName(), s.getUploaderName(), "", "", "");
                 JSONObject o = new JSONObject();
                 o.put("kind", "track");
                 o.put("remoteId", vid);
-                o.put("title", s.getName() != null ? s.getName().trim() : "Без названия");
-                o.put("artist", cleanArtistName(s.getUploaderName()));
+                o.put("title", meta.title);
+                o.put("artist", meta.artist);
+                o.put("album", "");
+                o.put("thumb", pickBestThumbnail(s.getThumbnails()));
                 o.put("duration", s.getDuration());
                 out.put(o);
             } else if ("albums".equals(kind) && item instanceof PlaylistInfoItem) {
@@ -346,6 +510,7 @@ public final class ShardYtEngine {
                 o.put("id", pid);
                 o.put("title", p.getName() != null ? p.getName().trim() : "Альбом");
                 o.put("artist", cleanArtistName(p.getUploaderName()));
+                o.put("thumb", pickBestThumbnail(p.getThumbnails()));
                 o.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
                 out.put(o);
             } else if ("artists".equals(kind) && item instanceof ChannelInfoItem) {
@@ -357,6 +522,7 @@ public final class ShardYtEngine {
                 o.put("kind", "artist");
                 o.put("id", cid);
                 o.put("name", cleanArtistName(c.getName()));
+                o.put("thumb", pickBestThumbnail(c.getThumbnails()));
                 o.put("subs", c.getSubscriberCount() > 0 ? c.getSubscriberCount() : 0);
                 out.put(o);
             }
@@ -455,6 +621,7 @@ public final class ShardYtEngine {
         String albumTitle = info.getName() != null && !info.getName().trim().isEmpty()
                 ? info.getName().trim() : "Альбом";
         String albumArtist = cleanArtistName(info.getUploaderName());
+        String albumThumb = pickBestThumbnail(info.getThumbnails());
 
         List<StreamInfoItem> allItems = new ArrayList<>();
         if (info.getRelatedItems() != null) allItems.addAll(info.getRelatedItems());
@@ -479,12 +646,18 @@ public final class ShardYtEngine {
             if (st == null) continue;
             String vid = extractVideoId(st.getUrl());
             if (vid == null || !seen.add(vid)) continue;
+            String rawUploader = (st.getUploaderName() != null && !st.getUploaderName().trim().isEmpty())
+                    ? st.getUploaderName() : albumArtist;
+            CleanedMeta meta = cleanTrackMeta(st.getName(), rawUploader, albumTitle, "", "");
+            String thumb = pickBestThumbnail(st.getThumbnails());
+            if (thumb.isEmpty()) thumb = albumThumb;
+
             JSONObject t = new JSONObject();
             t.put("remoteId", vid);
-            t.put("title", st.getName() != null ? st.getName().trim() : "Без названия");
-            String uploader = st.getUploaderName();
-            t.put("artist", (uploader != null && !uploader.trim().isEmpty())
-                    ? cleanArtistName(uploader) : albumArtist);
+            t.put("title", meta.title);
+            t.put("artist", meta.artist);
+            t.put("album", meta.album);
+            t.put("thumb", thumb);
             t.put("trackNumber", num++);
             t.put("duration", st.getDuration() > 0 ? st.getDuration() : 0);
             tracks.put(t);
@@ -495,6 +668,7 @@ public final class ShardYtEngine {
         res.put("id", id);
         res.put("title", albumTitle);
         res.put("artist", albumArtist);
+        res.put("thumb", albumThumb);
         res.put("tracks", tracks);
         return res;
     }
@@ -543,6 +717,7 @@ public final class ShardYtEngine {
                             a.put("id", pid);
                             a.put("title", p.getName() != null ? p.getName().trim() : "Релиз");
                             a.put("artist", artistName);
+                            a.put("thumb", pickBestThumbnail(p.getThumbnails()));
                             a.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
                             albums.put(a);
                         } else if (it instanceof StreamInfoItem) {
@@ -550,10 +725,13 @@ public final class ShardYtEngine {
                             if (s.getDuration() <= 0) continue;
                             String vid = extractVideoId(s.getUrl());
                             if (vid == null || !seenTracks.add(vid)) continue;
+                            CleanedMeta meta = cleanTrackMeta(s.getName(), artistName, "", "", "");
                             JSONObject tr = new JSONObject();
                             tr.put("remoteId", vid);
-                            tr.put("title", s.getName() != null ? s.getName().trim() : "Без названия");
-                            tr.put("artist", artistName);
+                            tr.put("title", meta.title);
+                            tr.put("artist", meta.artist);
+                            tr.put("album", "");
+                            tr.put("thumb", pickBestThumbnail(s.getThumbnails()));
                             tr.put("duration", s.getDuration());
                             tracks.put(tr);
                         }
@@ -582,6 +760,7 @@ public final class ShardYtEngine {
                             a.put("artist", cleanArtistName(
                                     p.getUploaderName() != null && !p.getUploaderName().isEmpty()
                                             ? p.getUploaderName() : artistName));
+                            a.put("thumb", pickBestThumbnail(p.getThumbnails()));
                             a.put("count", p.getStreamCount() > 0 ? p.getStreamCount() : 0);
                             albums.put(a);
                         }
@@ -626,9 +805,11 @@ public final class ShardYtEngine {
         }
 
         if (streamCache.size() > 120) streamCache.clear();
+        CleanedMeta meta = cleanTrackMeta(info.getName(), info.getUploaderName(), "", "", "");
         ResolvedStreamInfo resolved = new ResolvedStreamInfo(
-                info.getName() != null ? info.getName().trim() : "Без названия",
-                cleanArtistName(info.getUploaderName()),
+                meta.title,
+                meta.artist,
+                pickBestThumbnail(info.getThumbnails()),
                 (int) Math.max(0, info.getDuration()),
                 candidates,
                 now + STREAM_CACHE_TTL_MS
@@ -708,7 +889,7 @@ public final class ShardYtEngine {
         }
     }
 
-    // --- НАДЁЖНОЕ ЧАНКОВОЕ СКАЧИВАНИЕ С ПРОВЕРКОЙ ЦЕЛОСТНОСТИ ---
+    // --- НАДЁЖНОЕ ЧАНКОВОЕ СКАЧИВАНИЕ ---
 
     private long downloadStreamVerified(
             String streamUrl,
@@ -958,7 +1139,7 @@ public final class ShardYtEngine {
     }
 
     private PublishedTrack publishToShardRoot(
-            Context ctx, File readyFile, String fileName, String mime, String title, String artist, int durationSec
+            Context ctx, File readyFile, String fileName, String mime, String title, String artist, String album, int durationSec
     ) throws IOException {
         long size = readyFile.length();
         ensureShardFolder();
@@ -973,6 +1154,9 @@ public final class ShardYtEngine {
                     values.put(MediaStore.Audio.Media.DISPLAY_NAME, fileName);
                     values.put(MediaStore.Audio.Media.TITLE, title);
                     values.put(MediaStore.Audio.Media.ARTIST, artist);
+                    if (album != null && !album.isEmpty()) {
+                        values.put(MediaStore.Audio.Media.ALBUM, album);
+                    }
                     values.put(MediaStore.Audio.Media.MIME_TYPE, mime);
                     if (durationSec > 0) {
                         values.put(MediaStore.Audio.Media.DURATION, durationSec * 1000L);
@@ -1032,6 +1216,8 @@ public final class ShardYtEngine {
             String videoId,
             String reqTitle,
             String reqArtist,
+            String reqAlbum,
+            String reqThumb,
             int reqDuration,
             boolean forceFresh,
             CancelCheck cancelCheck,
@@ -1046,9 +1232,15 @@ public final class ShardYtEngine {
             ResolvedStreamInfo info = resolveAudioInfo(videoId, forceFresh);
             if (cancelCheck.isCancelled()) throw new IOException("CANCELLED");
 
-            String title = (reqTitle != null && !reqTitle.trim().isEmpty()) ? reqTitle.trim() : info.title;
-            String artist = cleanArtistName((reqArtist != null && !reqArtist.trim().isEmpty()) ? reqArtist : info.uploader);
+            CleanedMeta meta = cleanTrackMeta(
+                    (reqTitle != null && !reqTitle.trim().isEmpty()) ? reqTitle : info.title,
+                    (reqArtist != null && !reqArtist.trim().isEmpty()) ? reqArtist : info.uploader,
+                    reqAlbum != null ? reqAlbum : "",
+                    "",
+                    ""
+            );
             int expectedDur = reqDuration > 0 ? reqDuration : info.durationSec;
+            String thumbUrl = (reqThumb != null && !reqThumb.isEmpty()) ? reqThumb : info.thumbUrl;
 
             StreamCandidate downloaded = null;
             StringBuilder errs = new StringBuilder();
@@ -1098,23 +1290,32 @@ public final class ShardYtEngine {
                 }
             }
 
-            String base = artist.equals("Неизвестный исполнитель")
-                    ? sanitizeFileName(title, videoId)
-                    : sanitizeFileName(artist + " - " + title, videoId);
+            String base = meta.artist.equals("Неизвестный исполнитель")
+                    ? sanitizeFileName(meta.title, videoId)
+                    : sanitizeFileName(meta.artist + " - " + meta.title, videoId);
             String fileName = base + "." + ext;
 
-            PublishedTrack saved = publishToShardRoot(ctx, readyFile, fileName, mime, title, artist, expectedDur);
+            PublishedTrack saved = publishToShardRoot(ctx, readyFile, fileName, mime, meta.title, meta.artist, meta.album, expectedDur);
+
+            // Сохраняем обложку локально, чтобы работала офлайн и в уведомлениях
+            try {
+                CoverArtManager.getInstance().saveDownloadedCover(ctx, saved.mediaId, videoId, thumbUrl, httpClient);
+            } catch (Throwable ignored) {
+            }
 
             JSONObject res = new JSONObject();
             res.put("id", saved.mediaId > 0 ? ("m_" + saved.mediaId) : ("f_" + videoId));
             res.put("remoteId", videoId);
             res.put("mediaId", saved.mediaId);
+            res.put("albumId", -1L);
             res.put("filePath", saved.filePath != null ? saved.filePath : "");
             res.put("fileName", saved.fileName);
             res.put("mime", saved.mime);
             res.put("size", saved.size);
-            res.put("title", title);
-            res.put("artist", artist);
+            res.put("title", meta.title);
+            res.put("artist", meta.artist);
+            res.put("album", meta.album);
+            res.put("thumb", thumbUrl != null ? thumbUrl : "");
             res.put("playlist", "");
             res.put("duration", expectedDur);
             res.put("addedAt", System.currentTimeMillis());
